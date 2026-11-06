@@ -1,0 +1,41 @@
+#!/usr/bin/env node
+// PR check: every image in a covered folder must have a manifest entry, and
+// every manifest entry must point to an image that exists.
+//
+//   node scripts/check-manifest.mjs
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import YAML from 'yaml';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..', '..');
+const manifest = YAML.parse(fs.readFileSync(path.resolve(here, '..', 'manifest.yaml'), 'utf8'));
+
+// Folders whose images are tracked. Grow this list as pages move to automation.
+const COVERED = ['img/dashboard/users'];
+const SOURCES = new Set(['auto', 'manual', 'diagram']);
+
+const errors = [];
+const listed = new Set();
+for (const e of manifest.images ?? []) {
+  listed.add(e.image);
+  if (!SOURCES.has(e.source)) errors.push(`${e.image}: unknown source "${e.source}"`);
+  if (!fs.existsSync(path.join(root, e.image))) errors.push(`${e.image}: listed in manifest but the file does not exist`);
+  if (e.source === 'auto' && !fs.existsSync(path.resolve(here, '..', e.script ?? ''))) errors.push(`${e.image}: script ${e.script} not found`);
+  for (const p of e.pages ?? []) if (!fs.existsSync(path.join(root, p))) errors.push(`${e.image}: page ${p} not found`);
+}
+for (const dir of COVERED) {
+  const abs = path.join(root, dir);
+  if (!fs.existsSync(abs)) continue;
+  for (const f of fs.readdirSync(abs, { recursive: true })) {
+    const rel = `${dir}/${f.split(path.sep).join('/')}`;
+    if (/\.(png|jpe?g|gif|webp)$/i.test(rel) && !listed.has(rel)) errors.push(`${rel}: not in screenshots/manifest.yaml`);
+  }
+}
+
+if (errors.length) {
+  console.error('Screenshot manifest check failed:\n' + errors.map((e) => '  - ' + e).join('\n'));
+  process.exit(1);
+}
+console.log(`Screenshot manifest OK (${listed.size} images).`);
