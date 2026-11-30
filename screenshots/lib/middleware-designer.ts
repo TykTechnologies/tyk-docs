@@ -74,7 +74,16 @@ export async function typeCode(page: Page, editor: Locator, code: string) {
   await editor.locator('.view-lines').click();
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.press('ControlOrMeta+V');
-  await page.waitForTimeout(300);
+  // Move to the first line, so the editor shows the start of the code. The
+  // paste can finish after the key press, so try again until line 1 shows.
+  const firstLine = editor.locator('.line-numbers').getByText('1', { exact: true });
+  for (let i = 0; i < 10; i++) {
+    await page.waitForTimeout(200);
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowUp' : 'Control+Home');
+    await page.waitForTimeout(200);
+    if (await firstLine.isVisible()) break;
+  }
+  await hideMonacoScrollbars(page);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 }
 
@@ -96,4 +105,10 @@ export async function setValue(input: Locator, value: string) {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }, value);
+}
+
+// Monaco shows its scrollbar sliders for a short time after a change, so some
+// captures have them and some do not. Hides them in every capture.
+export async function hideMonacoScrollbars(page: Page) {
+  await page.addStyleTag({ content: '.monaco-editor .scrollbar .slider { visibility: hidden !important; }' });
 }

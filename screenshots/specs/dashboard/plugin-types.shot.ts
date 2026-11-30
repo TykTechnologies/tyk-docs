@@ -9,6 +9,7 @@ import {
   addClassicEndpoint,
   openClassicPluginList,
   setValue,
+  hideMonacoScrollbars,
 } from '../../lib/middleware-designer';
 import { globex } from '../../lib/seed';
 
@@ -50,6 +51,7 @@ test('Tyk Classic: find go_plugin in the raw API definition', async ({ page }) =
   const find = editor.locator('.find-widget');
   // The minimap draws the whole definition, including timestamps that change on every stack.
   await page.addStyleTag({ content: '.monaco-editor .minimap { visibility: hidden !important; }' });
+  await hideMonacoScrollbars(page);
   await replaceText(editor, env.orgId, placeholders.orgId);
   await shot(page, `${DIR}/classic-go-plugin-raw`, { highlight: find, inset: true });
 });
