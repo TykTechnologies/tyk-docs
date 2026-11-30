@@ -215,6 +215,50 @@ async function ensurePolicy(key: string, name: string, apiName: string, apiId: s
   if (res.Status !== 'OK') throw new Error(`Cannot create policy ${name}: ` + JSON.stringify(res));
 }
 
+// Second batch of seeds, used by the middleware, plugin and SOAP specs. Every
+// API that this batch seeds starts with GLOBEX_PREFIX and has a fixed API ID.
+export const GLOBEX_PREFIX = 'Globex ';
+export const globex = {
+  oasApi: { name: 'Globex Echo API', id: 'globex-echo', endpoint: { method: 'GET', path: '/anything' } },
+  classicApi: { name: 'Globex Echo Classic API', id: 'globex-echo-classic' },
+};
+
+const globexOas = oasApi(
+  globex.oasApi.name,
+  globex.oasApi.id,
+  '/globex-echo/',
+  { '/anything': { get: { operationId: 'anythingget', ...ok('Echo the request') } } },
+  false,
+);
+
+const globexClassic = {
+  name: globex.classicApi.name,
+  slug: 'globex-echo-classic',
+  api_id: globex.classicApi.id,
+  org_id: '',
+  use_keyless: true,
+  active: true,
+  proxy: { listen_path: '/globex-echo-classic/', target_url: httpbin, strip_listen_path: true },
+  version_data: {
+    not_versioned: true,
+    default_version: 'Default',
+    versions: { Default: { name: 'Default', use_extended_paths: true, extended_paths: {} } },
+  },
+};
+
+export async function ensureGlobexApis(key: string) {
+  const apis = ((await api(key, '/apis?p=-1')).apis ?? []) as any[];
+  const has = (n: string) => apis.some((a) => a.api_definition?.name === n);
+  if (!has(globexClassic.name)) {
+    const res = await api(key, '/apis', 'POST', { api_definition: { ...globexClassic, org_id: env.orgId } });
+    if (res.Status !== 'OK') throw new Error(`Cannot create ${globexClassic.name}: ` + JSON.stringify(res));
+  }
+  if (!has(globexOas.info.title)) {
+    const res = await api(key, '/apis/oas', 'POST', globexOas);
+    if (res.Status !== 'OK') throw new Error(`Cannot create ${globexOas.info.title}: ` + JSON.stringify(res));
+  }
+}
+
 export async function seedDashboard() {
   await ensureOrg();
   await ensureUser({ ...docsUser, admin: true });
@@ -223,4 +267,5 @@ export async function seedDashboard() {
   await ensureApis(key);
   await ensurePolicy(key, 'Acme Petstore Standard', seedNames.classicApi, 'acme-petstore', 1000);
   await ensurePolicy(key, 'Acme Orders Gold', seedNames.oasApi, 'acme-orders', 5000);
+  await ensureGlobexApis(key);
 }
