@@ -3,7 +3,7 @@
 //
 //   node scripts/compare.mjs            report only
 //   node scripts/compare.mjs --write    copy changed images into img/ and
-//                                       update "verified" in the manifest
+//                                       set "version" in the manifest
 //   --threshold=0                       fraction of pixels that must differ
 //                                       before an image counts as changed
 //   --summary=path.md                   write a Markdown summary (for PR bodies)
@@ -59,8 +59,6 @@ for (const rel of listPngs(outDir)) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(outDir, rel), target);
   }
-  // Record the version the image was last checked against, changed or not.
-  if (args.write && entry) entry.set('verified', version);
 }
 
 const captured = new Set(results.map((r) => r.image));
@@ -68,11 +66,14 @@ const missing = entries
   .filter((e) => e.get('source') === 'auto' && !captured.has(e.get('image')))
   .map((e) => e.get('image'));
 
-if (args.write) fs.writeFileSync(manifestPath, manifest.toString());
+if (args.write) {
+  manifest.set('version', version);
+  fs.writeFileSync(manifestPath, manifest.toString());
+}
 
 const lines = [];
 const changed = results.filter((r) => r.status !== 'same');
-lines.push(`Screenshots captured from **${version}**: ${results.length} captured, ${changed.length} new or changed.`, '');
+lines.push(`Screenshots captured from **Tyk Dashboard ${version}**: ${results.length} captured, ${changed.length} new or changed.`, '');
 if (changed.length) {
   lines.push('| Image | Status |', '|---|---|');
   for (const r of changed) lines.push(`| \`${r.image}\` | ${r.status}${r.inManifest ? '' : ' (not in manifest)'} |`);

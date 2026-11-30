@@ -9,8 +9,8 @@ This folder is a prototype. It covers one page: [Manage Tyk Dashboard Users](../
 1. `stack/docker-compose.yml` starts Dashboard, Gateway, Redis, and Postgres from released images.
 2. `lib/seed.ts` creates an organisation and sample users through the Dashboard Admin API.
 3. `specs/**/*.shot.ts` open the Dashboard, go to each screen, and take one screenshot for each image. The scripts write to `.out/`.
-4. `scripts/compare.mjs` compares `.out/` with `img/`. With `--write`, it copies the images that changed into `img/` and records the product version in `manifest.yaml`.
-5. `.github/workflows/docs-screenshots.yml` runs these steps on each Tyk release, every Monday, or on demand, and opens one PR with the changed images.
+4. `scripts/compare.mjs` compares `.out/` with `img/`. With `--write`, it copies the images that changed into `img/` and sets `version` in `manifest.yaml`.
+5. `.github/workflows/docs-screenshots.yml` runs every day. It reads the latest docs version from `branches-config.json` on the `production` branch. When that version is newer than `version` in `manifest.yaml`, it starts the latest patch release of that version, runs these steps, and opens one PR with the changed images and the new manifest version. You can also start it by hand.
 
 The captures are deterministic: two runs on the same version give the same pixels. So any difference that `compare.mjs` reports is a real UI change.
 
@@ -32,12 +32,12 @@ cd screenshots
 npm ci
 npx playwright install chromium
 
-DASH_LICENSE=<licence> docker compose -f stack/docker-compose.yml up -d
+DASH_LICENSE=<licence> TYK_DASHBOARD_VERSION=v5.16.0 TYK_GATEWAY_VERSION=v5.16.0 docker compose -f stack/docker-compose.yml up -d
 # Wait until http://localhost:3100/hello returns {"status": "ok"}
 
 npx playwright test                    # take screenshots into .out/
 npm run compare                        # report what changed
-TYK_PRODUCT_VERSION="Dashboard v5.16.0" npm run compare -- --write   # update img/ and manifest.yaml
+TYK_PRODUCT_VERSION=v5.16.0 npm run compare -- --write   # update img/ and manifest.yaml
 npm run check-manifest
 
 docker compose -f stack/docker-compose.yml down -v
@@ -47,17 +47,18 @@ To use a kyt environment instead, set `TYK_DASHBOARD_URL=https://localhost:3000`
 
 ## Add screenshots for a page
 
-1. Create `specs/<component>/<page-name>.shot.ts`. Use `specs/dashboard/dashboard-users.shot.ts` as a model.
-2. For each image, call `shot(page, '<folder>/<image-name>', { highlight })`. The name is the path under `img/` without `.png`.
-3. Add seed data to `lib/seed.ts` if the screen needs it. The seed must be safe to run again.
-4. Add an entry for each image to `manifest.yaml`.
-5. Add the image folder to `COVERED` in `scripts/check-manifest.mjs`.
-6. Run the scripts two times. The second `npm run compare` must report 0 changes. If it does not, find the value that changes between runs and make it fixed.
-7. Update the page to use the new images.
+1. Decide which images the page needs. If the text explains a step clearly without an image, remove the image from the page. Keep images for screens that are hard to find or hard to describe.
+2. Create `specs/<component>/<page-name>.shot.ts`. Use `specs/dashboard/dashboard-users.shot.ts` as a model.
+3. For each image, call `shot(page, '<folder>/<image-name>', { highlight })`. The name is the path under `img/` without `.png`.
+4. Add seed data to `lib/seed.ts` if the screen needs it. The seed must be safe to run again.
+5. Add an entry for each image to `manifest.yaml`.
+6. Add the image folder to `COVERED` in `scripts/check-manifest.mjs`.
+7. Run the scripts two times. The second `npm run compare` must report 0 changes. If it does not, find the value that changes between runs and make it fixed.
+8. Update the page to use the new images. Do not delete the old images from `img/`. Older docs versions still link to them.
 
 ## Manifest
 
-`manifest.yaml` records each image:
+`manifest.yaml` has one `version`: the Dashboard image tag that all `auto` images were captured from. It also records each image:
 
 | Field | Meaning |
 |---|---|
@@ -66,7 +67,9 @@ To use a kyt environment instead, set `TYK_DASHBOARD_URL=https://localhost:3000`
 | `source` | `auto` (made by a script), `manual` (third-party UI, captured by hand), or `diagram` |
 | `script` | The script that makes the image (`auto` only) |
 | `pages` | Pages that use the image |
-| `verified` | Product version that the image was last checked against |
+| `replaces` | Older image that the page used before (kept in `img/`) |
+
+The workflow takes only `auto` images. List `manual` and `diagram` images too, so that the manifest shows every image in a covered folder.
 
 The `check-manifest` job fails a PR that adds an image to a covered folder without a manifest entry.
 
