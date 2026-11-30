@@ -64,3 +64,11 @@ export async function scrollToTop(el: Locator, offset = 200) {
     else window.scrollBy(0, top - off);
   }, offset);
 }
+
+// The code editor fades its scrollbars in and out. Hide them, so that two
+// captures of the same screen are the same.
+export async function hideEditorScrollbars(page: Page) {
+  await page.addStyleTag({
+    content: '.monaco-editor .scrollbar, .monaco-editor .decorationsOverviewRuler, .monaco-editor .cursors-layer { visibility: hidden !important; }',
+  });
+}

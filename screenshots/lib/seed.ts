@@ -95,32 +95,37 @@ async function docsUserKey(): Promise<string> {
 
 const httpbin = 'http://httpbin.org/';
 
-// A Tyk Classic API. Its Endpoint Designer lists the paths below.
+// A Tyk Classic API with two versions. The Endpoint Designer lists the paths below.
+const petstorePaths = (extra: { path: string; method: string }[] = []) => ({
+  name: '',
+  use_extended_paths: true,
+  extended_paths: {
+    track_endpoints: [
+      { path: '/pets', method: 'GET' },
+      { path: '/pets', method: 'POST' },
+      { path: '/pets/{id}', method: 'GET' },
+      ...extra,
+    ],
+  },
+});
 const petstoreClassic = {
   name: 'Acme Petstore API',
   slug: 'acme-petstore',
   api_id: 'acme-petstore',
   org_id: '',
   use_keyless: false,
+  use_standard_auth: true,
   auth: { auth_header_name: 'Authorization' },
   auth_configs: { authToken: { auth_header_name: 'Authorization' } },
   active: true,
   proxy: { listen_path: '/acme-petstore/', target_url: httpbin, strip_listen_path: true },
+  definition: { location: 'header', key: 'x-api-version' },
   version_data: {
-    not_versioned: true,
-    default_version: 'Default',
+    not_versioned: false,
+    default_version: 'v1',
     versions: {
-      Default: {
-        name: 'Default',
-        use_extended_paths: true,
-        extended_paths: {
-          track_endpoints: [
-            { path: '/pets', method: 'GET' },
-            { path: '/pets', method: 'POST' },
-            { path: '/pets/{id}', method: 'GET' },
-          ],
-        },
-      },
+      v1: { ...petstorePaths(), name: 'v1' },
+      v2: { ...petstorePaths([{ path: '/pets/{id}', method: 'DELETE' }]), name: 'v2' },
     },
   },
 };
@@ -210,7 +215,7 @@ async function ensurePolicy(key: string, name: string, apiName: string, apiId: s
     quota_max: -1,
     quota_renewal_rate: 3600,
     key_expires_in: 0,
-    access_rights: { [apiId]: { api_id: apiId, api_name: apiName, versions: ['Default'], allowed_urls: [] } },
+    access_rights: { [apiId]: { api_id: apiId, api_name: apiName, versions: apiId === 'acme-petstore' ? ['v1'] : ['Default'], allowed_urls: [] } },
   });
   if (res.Status !== 'OK') throw new Error(`Cannot create policy ${name}: ` + JSON.stringify(res));
 }
