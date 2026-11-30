@@ -1,3 +1,4 @@
+import { request } from '@playwright/test';
 import { env, docsUser } from './env';
 
 type User = {
@@ -74,8 +75,152 @@ async function ensureOrg() {
   process.env.TYK_ORG_ID = res.Meta;
 }
 
+// Logs in as the docs user with the login form and returns the user's
+// Tyk Dashboard API access key. The Admin API cannot look up an existing user.
+async function docsUserKey(): Promise<string> {
+  const ctx = await request.newContext({ baseURL: env.dashboardUrl, ignoreHTTPSErrors: true });
+  const html = await (await ctx.get('/')).text();
+  const raw = html.match(/name="csrf_token" value="([^"]*)"/)?.[1] ?? '';
+  const csrf = raw.replace(/&#43;/g, '+').replace(/&#x2B;/gi, '+').replace(/&#61;/g, '=').replace(/&amp;/g, '&');
+  await ctx.post('/login', {
+    form: { username: docsUser.email_address, password: docsUser.password, csrf_token: csrf },
+    headers: { Origin: env.dashboardUrl, Referer: env.dashboardUrl + '/' },
+    maxRedirects: 0,
+  });
+  const me = await (await ctx.get('/api/users/me')).json();
+  await ctx.dispose();
+  if (!me.access_key) throw new Error('Cannot read the access key of ' + docsUser.email_address);
+  return me.access_key;
+}
+
+const httpbin = 'http://httpbin.org/';
+
+// A Tyk Classic API. Its Endpoint Designer lists the paths below.
+const petstoreClassic = {
+  name: 'Acme Petstore API',
+  slug: 'acme-petstore',
+  api_id: 'acme-petstore',
+  org_id: '',
+  use_keyless: false,
+  auth: { auth_header_name: 'Authorization' },
+  auth_configs: { authToken: { auth_header_name: 'Authorization' } },
+  active: true,
+  proxy: { listen_path: '/acme-petstore/', target_url: httpbin, strip_listen_path: true },
+  version_data: {
+    not_versioned: true,
+    default_version: 'Default',
+    versions: {
+      Default: {
+        name: 'Default',
+        use_extended_paths: true,
+        extended_paths: {
+          track_endpoints: [
+            { path: '/pets', method: 'GET' },
+            { path: '/pets', method: 'POST' },
+            { path: '/pets/{id}', method: 'GET' },
+          ],
+        },
+      },
+    },
+  },
+};
+
+// Tyk OAS APIs. The orders API has endpoints, the inventory API has none.
+function oasApi(name: string, id: string, listenPath: string, paths: Record<string, any>, secured: boolean) {
+  return {
+    openapi: '3.0.3',
+    info: { title: name, version: '1.0.0' },
+    servers: [{ url: 'http://example.com' + listenPath }],
+    paths,
+    ...(secured
+      ? {
+          components: { securitySchemes: { authToken: { type: 'apiKey', in: 'header', name: 'Authorization' } } },
+          security: [{ authToken: [] }],
+        }
+      : {}),
+    'x-tyk-api-gateway': {
+      info: { id, name, state: { active: true } },
+      upstream: { url: httpbin },
+      server: {
+        listenPath: { value: listenPath, strip: true },
+        ...(secured ? { authentication: { enabled: true, securitySchemes: { authToken: { enabled: true } } } } : {}),
+      },
+    },
+  };
+}
+
+const ok = (summary: string) => ({ summary, responses: { '200': { description: 'OK' } } });
+const ordersOas = oasApi(
+  'Acme Orders API',
+  'acme-orders',
+  '/acme-orders/',
+  {
+    '/orders': { get: { operationId: 'listOrders', ...ok('List orders') }, post: { operationId: 'createOrder', ...ok('Create an order') } },
+    '/orders/{orderId}': {
+      get: {
+        operationId: 'getOrder',
+        ...ok('Get an order'),
+        parameters: [{ name: 'orderId', in: 'path', required: true, schema: { type: 'string' } }],
+      },
+    },
+  },
+  true,
+);
+const inventoryOas = oasApi('Acme Inventory API', 'acme-inventory', '/acme-inventory/', {}, false);
+
+// Every API and Policy that this file seeds starts with this prefix. Specs that
+// show a list hide the rows of other seeds with it.
+export const SEED_PREFIX = 'Acme ';
+export const seedNames = {
+  classicApi: 'Acme Petstore API',
+  oasApi: 'Acme Orders API',
+  emptyOasApi: 'Acme Inventory API',
+  policies: ['Acme Orders Gold', 'Acme Petstore Standard'],
+};
+
+async function api(key: string, path: string, method = 'GET', body?: unknown) {
+  return call('/api' + path, { method, headers: { Authorization: key }, body: body ? JSON.stringify(body) : undefined });
+}
+
+// The seeded APIs have fixed API IDs: acme-petstore, acme-orders and acme-inventory.
+export async function ensureApis(key: string) {
+  const list = async () => ((await api(key, '/apis?p=-1')).apis ?? []) as any[];
+  const apis = await list();
+  const has = (n: string) => apis.some((a) => a.api_definition?.name === n);
+  if (!has(petstoreClassic.name)) {
+    const res = await api(key, '/apis', 'POST', { api_definition: { ...petstoreClassic, org_id: env.orgId } });
+    if (res.Status !== 'OK') throw new Error('Cannot create the Tyk Classic API: ' + JSON.stringify(res));
+  }
+  for (const doc of [ordersOas, inventoryOas]) {
+    if (has(doc.info.title)) continue;
+    const res = await api(key, '/apis/oas', 'POST', doc);
+    if (res.Status !== 'OK') throw new Error(`Cannot create ${doc.info.title}: ` + JSON.stringify(res));
+  }
+}
+
+async function ensurePolicy(key: string, name: string, apiName: string, apiId: string, rate: number) {
+  const list = (await api(key, '/portal/policies?p=-1')).Data ?? [];
+  if (list.some((p: any) => p.name === name)) return;
+  const res = await api(key, '/portal/policies', 'POST', {
+    name,
+    active: true,
+    state: 'active',
+    rate,
+    per: 60,
+    quota_max: -1,
+    quota_renewal_rate: 3600,
+    key_expires_in: 0,
+    access_rights: { [apiId]: { api_id: apiId, api_name: apiName, versions: ['Default'], allowed_urls: [] } },
+  });
+  if (res.Status !== 'OK') throw new Error(`Cannot create policy ${name}: ` + JSON.stringify(res));
+}
+
 export async function seedDashboard() {
   await ensureOrg();
   await ensureUser({ ...docsUser, admin: true });
   for (const u of sampleUsers) await ensureUser(u);
+  const key = await docsUserKey();
+  await ensureApis(key);
+  await ensurePolicy(key, 'Acme Petstore Standard', seedNames.classicApi, 'acme-petstore', 1000);
+  await ensurePolicy(key, 'Acme Orders Gold', seedNames.oasApi, 'acme-orders', 5000);
 }
