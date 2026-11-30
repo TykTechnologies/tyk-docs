@@ -16,6 +16,7 @@ The captures are deterministic: two runs on the same version give the same pixel
 
 To keep the captures deterministic, the scripts:
 
+- Run the browser in the `mcr.microsoft.com/playwright` container (`npm run capture`), on every machine and in CI. Fonts render differently on macOS, Windows, and other Linux versions, so a capture from your own browser does not match.
 - Use a fixed viewport (1440x900), locale, time zone, and colour scheme.
 - Turn off animations and the text cursor, and remove focus from fields.
 - Hide the version label next to the logo. The manifest records the version.
@@ -30,18 +31,19 @@ You need Docker and a Dashboard licence.
 ```bash
 cd screenshots
 npm ci
-npx playwright install chromium
 
 DASH_LICENSE=<licence> TYK_DASHBOARD_VERSION=v5.16.0 TYK_GATEWAY_VERSION=v5.16.0 docker compose -f stack/docker-compose.yml up -d
 # Wait until http://localhost:3100/hello returns {"status": "ok"}
 
-npx playwright test                    # take screenshots into .out/
+npm run capture                        # take screenshots into .out/
 npm run compare                        # report what changed
 TYK_PRODUCT_VERSION=v5.16.0 npm run compare -- --write   # update img/ and manifest.yaml
 npm run check-manifest
 
 docker compose -f stack/docker-compose.yml down -v
 ```
+
+`npm run capture` needs Docker. The first run downloads the Playwright image. On an Apple silicon Mac, the image runs under emulation, so it is slower. To debug a script in a visible browser, run `npm run capture:host -- --headed`. Do not commit images from `capture:host`.
 
 To use a kyt environment instead, set `TYK_DASHBOARD_URL=https://localhost:3000`, `TYK_DASHBOARD_ADMIN_SECRET=12345`, and `TYK_ORG_ID` to your kyt organisation ID. A kyt build from source can show features that are not released yet. Use a released stack for the images that you commit.
 
