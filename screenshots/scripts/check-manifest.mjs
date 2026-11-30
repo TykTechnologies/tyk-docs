@@ -28,6 +28,7 @@ const COVERED = [
   'img/dashboard/dashboard-analytics',
   'img/dashboard/webhooks',
   'img/dashboard/data-graphs',
+  'img/dashboard/opa',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
