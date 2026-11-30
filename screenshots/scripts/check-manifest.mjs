@@ -25,6 +25,7 @@ const COVERED = [
   'img/dashboard/soap-to-rest',
   'img/dashboard/caching',
   'img/dashboard/sharding',
+  'img/dashboard/dashboard-analytics',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
