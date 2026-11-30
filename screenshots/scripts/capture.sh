@@ -9,7 +9,7 @@
 set -e
 cd "$(dirname "$0")/.."
 docker run --rm --ipc=host --platform "${CAPTURE_PLATFORM:-linux/amd64}" \
-  --network container:tyk-docs-screenshots-dashboard-1 \
+  --network "container:${CAPTURE_STACK:-tyk-docs-screenshots}-dashboard-1" \
   -e TYK_DASHBOARD_URL=http://localhost:3000 \
   -e TYK_DASHBOARD_ADMIN_SECRET -e TYK_ORG_ID -e TYK_PRODUCT_VERSION \
   -v "$(cd .. && pwd)":/work -w /work/screenshots \
