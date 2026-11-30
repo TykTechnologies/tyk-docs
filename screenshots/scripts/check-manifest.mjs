@@ -23,6 +23,7 @@ const COVERED = [
   'img/dashboard/user-groups',
   'img/dashboard/plugins',
   'img/dashboard/soap-to-rest',
+  'img/dashboard/caching',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
