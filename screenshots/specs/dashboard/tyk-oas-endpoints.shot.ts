@@ -29,5 +29,10 @@ test('Add endpoint dialog', async ({ page }) => {
 
 test('endpoint with no middleware', async ({ page }) => {
   await openOasEndpoints(page, 'acme-orders');
-  await shot(page, `${DIR}/tyk-oas-no-middleware`, { highlight: page.getByRole('button', { name: 'Add Middleware' }).first() });
+  const addMiddleware = page.getByRole('button', { name: 'Add Middleware' }).first();
+  await addMiddleware.waitFor();
+  await page.getByText('No response middleware yet').waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForTimeout(500);
+  await shot(page, `${DIR}/tyk-oas-no-middleware`, { highlight: addMiddleware });
 });
