@@ -31,6 +31,63 @@ Complete the following steps before starting the upgrade:
 
 {/* TODO: Screenshot — Admin Portal showing the current version number */}
 
+### Prepare the Organisation Indexes
+
+Tyk Developer Portal 1.21.0 adds two indexes to count the teams and users in each Organisation. Follow this procedure if you manage your own database and are upgrading from a version earlier than 1.21.0 to 1.21.0 or later.
+
+During a maintenance window, you can let the first upgraded instance create both indexes at startup. On large tables, this can delay startup and block writes from other instances. If your deployment must stay writable, create and verify the indexes while the previous version is running, before you start the first upgraded instance.
+
+Connect to the database and schema that Tyk Developer Portal uses. Check for the two index names before you create them. If a name already exists, verify its definition. Portal skips creation when it finds the expected name.
+
+<Tabs>
+<Tab title="PostgreSQL">
+
+Run this query before and after creating the indexes.
+
+```sql
+SELECT i.indrelid::regclass AS table_name, c.relname AS index_name,
+       pg_get_indexdef(i.indexrelid) AS definition, i.indisvalid, i.indisready
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indexrelid
+WHERE i.indrelid IN ('users'::regclass, 'teams'::regclass)
+  AND c.relname IN ('idx_users_organisation_deleted_at', 'idx_teams_organisation_deleted_at');
+```
+
+Run the statement for each missing index separately, outside a transaction.
+
+```sql
+CREATE INDEX CONCURRENTLY idx_users_organisation_deleted_at
+    ON users (organisation_id, deleted_at);
+CREATE INDEX CONCURRENTLY idx_teams_organisation_deleted_at
+    ON teams (organisation_id, deleted_at);
+```
+
+Expect one index on each table matching the definition above. Both `indisvalid` and `indisready` must be true. An interrupted concurrent build can leave an invalid index. Repair it and repeat the check before upgrading.
+
+</Tab>
+<Tab title="MySQL or MariaDB (InnoDB)">
+
+Run these checks before and after creating the indexes.
+
+```sql
+SHOW INDEX FROM users WHERE Key_name = 'idx_users_organisation_deleted_at';
+SHOW INDEX FROM teams WHERE Key_name = 'idx_teams_organisation_deleted_at';
+```
+
+Run the statement for each missing index. If your database cannot build it with `LOCK=NONE` or cannot acquire the required metadata lock, schedule a maintenance window.
+
+```sql
+ALTER TABLE users ADD INDEX idx_users_organisation_deleted_at (organisation_id, deleted_at),
+    ALGORITHM=INPLACE, LOCK=NONE;
+ALTER TABLE teams ADD INDEX idx_teams_organisation_deleted_at (organisation_id, deleted_at),
+    ALGORITHM=INPLACE, LOCK=NONE;
+```
+
+For each index, expect two rows. In `Seq_in_index` order, the columns should be `organisation_id` followed by `deleted_at`. Check that `Index_type` is `BTREE`, `Non_unique` is `1`, and `Sub_part` is `NULL` for both columns. On MySQL, check that `Visible` is `YES`. On MariaDB, check that `Ignored` is `NO` when that column is present.
+
+</Tab>
+</Tabs>
+
 ## Upgrade Procedure
 
 ### Tyk Cloud
