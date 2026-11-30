@@ -27,6 +27,7 @@ const COVERED = [
   'img/dashboard/sharding',
   'img/dashboard/dashboard-analytics',
   'img/dashboard/webhooks',
+  'img/dashboard/data-graphs',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
