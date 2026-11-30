@@ -264,6 +264,63 @@ export async function ensureGlobexApis(key: string) {
   }
 }
 
+// User groups for the user groups spec. Specs that show the list hide groups
+// whose name does not start with GLOBEX_PREFIX.
+export const globexUserGroups = [
+  { name: 'Globex API Editors', description: 'Create and edit APIs and policies', user_permissions: { apis: 'write', policies: 'write', analytics: 'read' } },
+  { name: 'Globex Analysts', description: 'Read analytics and logs', user_permissions: { analytics: 'read', log: 'read' } },
+];
+
+export async function ensureGlobexUserGroups(key: string) {
+  const groups = ((await api(key, '/usergroups?p=-1')).groups ?? []) as any[];
+  for (const g of globexUserGroups) {
+    if (groups.some((x) => x.name === g.name)) continue;
+    const res = await api(key, '/usergroups', 'POST', { ...g, active: true });
+    if (res.Status !== 'OK') throw new Error(`Cannot create user group ${g.name}: ` + JSON.stringify(res));
+  }
+}
+
+// A Tyk Classic API like the one that the Dashboard makes from the
+// NumberConversion WSDL, for advanced-configuration/transform-traffic/soap-rest.mdx.
+// It has the same name, paths and plugins, but httpbin.org as the upstream.
+const numberConversionPaths = ['NumberConversion/NumberToWords', 'NumberConversion/NumberToDollars'];
+const numberConversionClassic = {
+  name: 'NumberConversion',
+  slug: 'numberconversion',
+  api_id: 'globex-numberconversion',
+  org_id: '',
+  use_keyless: true,
+  active: true,
+  proxy: { listen_path: '/NumberConversion/', target_url: httpbin, strip_listen_path: true },
+  version_data: {
+    not_versioned: false,
+    default_version: '1.0.0',
+    versions: {
+      '1.0.0': {
+        name: '1.0.0',
+        use_extended_paths: true,
+        extended_paths: {
+          url_rewrites: numberConversionPaths.map((path) => ({
+            path,
+            method: 'POST',
+            match_pattern: path,
+            rewrite_to: httpbin + 'anything',
+          })),
+          track_endpoints: numberConversionPaths.map((path) => ({ path, method: 'POST' })),
+        },
+      },
+    },
+  },
+};
+export const numberConversion = { name: numberConversionClassic.name, id: numberConversionClassic.api_id };
+
+export async function ensureNumberConversionApi(key: string) {
+  const apis = ((await api(key, '/apis?p=-1')).apis ?? []) as any[];
+  if (apis.some((a) => a.api_definition?.api_id === numberConversionClassic.api_id)) return;
+  const res = await api(key, '/apis', 'POST', { api_definition: { ...numberConversionClassic, org_id: env.orgId } });
+  if (res.Status !== 'OK') throw new Error('Cannot create the NumberConversion API: ' + JSON.stringify(res));
+}
+
 export async function seedDashboard() {
   await ensureOrg();
   await ensureUser({ ...docsUser, admin: true });
@@ -273,4 +330,6 @@ export async function seedDashboard() {
   await ensurePolicy(key, 'Acme Petstore Standard', seedNames.classicApi, 'acme-petstore', 1000);
   await ensurePolicy(key, 'Acme Orders Gold', seedNames.oasApi, 'acme-orders', 5000);
   await ensureGlobexApis(key);
+  await ensureGlobexUserGroups(key);
+  await ensureNumberConversionApi(key);
 }
