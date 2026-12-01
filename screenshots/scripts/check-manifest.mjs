@@ -24,6 +24,7 @@ const COVERED = [
   'img/portal/themes',
   'img/portal/organisations',
   'img/portal/catalog',
+  'img/portal/webhooks',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
