@@ -21,6 +21,7 @@ const COVERED = [
   'img/portal/pages',
   'img/portal/reset-password',
   'img/portal/setup-email',
+  'img/portal/themes',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
