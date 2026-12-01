@@ -16,6 +16,7 @@ const manifest = YAML.parse(fs.readFileSync(path.resolve(here, '..', 'manifest.y
 const COVERED = [
   'img/dashboard/users',
   'img/portal/menus',
+  'img/portal/email',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
