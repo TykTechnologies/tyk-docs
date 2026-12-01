@@ -17,6 +17,7 @@ const COVERED = [
   'img/dashboard/users',
   'img/portal/menus',
   'img/portal/email',
+  'img/portal/consumer',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
