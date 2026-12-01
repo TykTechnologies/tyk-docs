@@ -20,6 +20,7 @@ const COVERED = [
   'img/portal/consumer',
   'img/portal/pages',
   'img/portal/reset-password',
+  'img/portal/setup-email',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
