@@ -23,6 +23,7 @@ const COVERED = [
   'img/portal/setup-email',
   'img/portal/themes',
   'img/portal/organisations',
+  'img/portal/catalog',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
