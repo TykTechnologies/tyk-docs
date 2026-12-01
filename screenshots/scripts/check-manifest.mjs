@@ -32,6 +32,7 @@ const COVERED = [
   'img/dashboard/graphql-api',
   'img/dashboard/streams',
   'img/dashboard/navigation',
+  'img/dashboard/getting-started',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
