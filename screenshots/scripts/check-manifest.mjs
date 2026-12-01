@@ -25,6 +25,7 @@ const COVERED = [
   'img/portal/organisations',
   'img/portal/catalog',
   'img/portal/webhooks',
+  'img/portal/doc-only',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
