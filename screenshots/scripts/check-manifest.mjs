@@ -33,6 +33,7 @@ const COVERED = [
   'img/portal/rate-limit-keys',
   'img/portal/api-owner',
   'img/portal/approve-requests',
+  'img/portal/streams-webhooks',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
