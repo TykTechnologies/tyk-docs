@@ -1,4 +1,4 @@
-import { Page, Locator } from '@playwright/test';
+import { Page, Locator, BrowserContext } from '@playwright/test';
 import * as path from 'path';
 import { portalEnv, portalAdmin, portalDeveloper } from './portal-env';
 import { OUT_DIR, replaceText } from './shot';
@@ -89,4 +89,32 @@ export async function portalShot(page: Page, name: string, opts: ShotOptions = {
   if (opts.highlight) {
     await opts.highlight.evaluate((el, c) => el.classList.remove(c), cls);
   }
+}
+
+// Opens a logged-in Dashboard page. Inside the capture network the Dashboard is reached as http://dashboard:3000,
+// and Chromium sends `Origin: null` for that untrusted host, which fails the Dashboard CSRF check on login.
+export async function openDashboard(context: BrowserContext): Promise<Page> {
+  const dash = await context.newPage();
+  await dash.route('**/login', async (route) => {
+    const headers = await route.request().allHeaders();
+    if (headers['origin'] === 'null') headers['origin'] = portalEnv.dashboardUrl;
+    return route.continue({ headers });
+  });
+  await dash.goto(`${portalEnv.dashboardUrl}/`);
+  await dash.fill('input[name="username"]', portalAdmin.email);
+  await dash.fill('input[name="password"]', portalAdmin.password);
+  await dash.click('button[type="submit"]');
+  await dash.locator('a.sidebar-nav-link').first().waitFor({ state: 'attached' });
+  return dash;
+}
+
+// Lists key hashes on the Gateway (needs TYK_GW_ENABLEHASHEDKEYSLISTING, set in the Portal stack).
+export async function gatewayKeyHashes(): Promise<string[]> {
+  const r = await fetch('http://gateway:8080/tyk/keys/', { headers: { 'x-tyk-authorization': 'docs-screenshots-gw-secret' } });
+  return (await r.json()).keys ?? [];
+}
+
+// A Gateway that started before the seed created the policies has not loaded them yet.
+export async function reloadGateway() {
+  await fetch('http://gateway:8080/tyk/reload/group?block=true', { headers: { 'x-tyk-authorization': 'docs-screenshots-gw-secret' } });
 }

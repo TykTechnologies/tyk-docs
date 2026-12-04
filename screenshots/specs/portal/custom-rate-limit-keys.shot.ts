@@ -1,116 +1,81 @@
-// Probe for configuring-custom-rate-limit-keys.mdx
+// Screenshots for tyk-stack/tyk-developer-portal/enterprise-developer-portal/api-access/configuring-custom-rate-limit-keys.mdx
 import { test } from '@playwright/test';
-import * as net from 'node:net';
-import { portalEnv, portalAdmin } from '../../lib/portal-env';
-import { loginPortalAdmin } from '../../lib/portal-shot';
+import { portalEnv } from '../../lib/portal-env';
+import { loginPortalAdmin, portalShot, openDashboard, gatewayKeyHashes, reloadGateway } from '../../lib/portal-shot';
+import { shot, replaceText } from '../../lib/shot';
 
 const DIR = 'portal/rate-limit-keys';
+const APP_NAME = 'Metadata Demo App';
 
-async function startDashboardLocalForward(): Promise<{ url: string; close: () => Promise<void> }> {
-  const parsed = new URL(portalEnv.dashboardUrl);
-  if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
-    return { url: portalEnv.dashboardUrl, close: async () => {} };
-  }
-  const targetHost = parsed.hostname;
-  const targetPort = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
-
-  const server = net.createServer((clientSocket) => {
-    const upstream = net.connect({ host: targetHost, port: targetPort });
-    clientSocket.pipe(upstream);
-    upstream.pipe(clientSocket);
-    clientSocket.on('error', () => upstream.destroy());
-    upstream.on('error', () => clientSocket.destroy());
-  });
-
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const addr = server.address() as net.AddressInfo;
-  return {
-    url: `${parsed.protocol}//localhost:${addr.port}`,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-  };
-}
-
-test('probe plan advanced settings', async ({ page }) => {
+test('plan advanced settings', async ({ page }) => {
   await loginPortalAdmin(page);
   await page.goto(`${portalEnv.portalUrl}/admin/plans`);
   await page.waitForLoadState('networkidle');
   await page.getByText('Acme Standard Plan').first().click();
   await page.waitForLoadState('networkidle');
-
-  const advBtn = page.getByText(/Advanced settings/i).first();
-  await advBtn.scrollIntoViewIfNeeded();
-  await advBtn.click();
-  await page.waitForTimeout(400);
-
-  const inputs = await page.locator('input:visible, button:visible').evaluateAll((els) =>
-    els.map((e) => ({
-      tag: e.tagName,
-      type: e.getAttribute('type'),
-      name: e.getAttribute('name'),
-      placeholder: e.getAttribute('placeholder'),
-      cls: e.className,
-      text: (e.textContent || '').trim().slice(0, 40),
-    })),
-  );
-  console.log('PLAN INPUTS:', JSON.stringify(inputs.slice(-20), null, 2));
-
-  // Scroll the advanced settings card into view
-  const card = advBtn.locator('xpath=ancestor::div[contains(@class,"card") or contains(@class,"accordion") or contains(@class,"qor")]').first();
-  console.log('CARD COUNT:', await card.count());
-  await page.evaluate(() => {
-    const els = Array.from(document.querySelectorAll('*')).filter(
-      (e) => e.scrollHeight > e.clientHeight + 20 && getComputedStyle(e).overflowY !== 'visible',
-    );
-    console.log('SCROLLABLE:', els.map((e) => e.tagName + '.' + e.className));
-  });
-  await page.locator('text=Metadata key').first().scrollIntoViewIfNeeded();
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: `.out/${DIR}/probe-plan-adv.png` });
+  const adv = page.getByText(/Advanced settings/i).first();
+  await adv.scrollIntoViewIfNeeded();
+  await adv.click();
+  await page.waitForTimeout(500);
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  const heading = page.getByText('Credential metadata', { exact: true }).first();
+  await heading.scrollIntoViewIfNeeded();
+  await portalShot(page, `${DIR}/portal-plan-advanced-settings`, { highlight: heading.locator('xpath=ancestor::div[.//text()[contains(.,"Metadata key")]][1]'), inset: true });
 });
 
-test('probe dashboard key metadata', async ({ page }) => {
-  const fwd = await startDashboardLocalForward();
+test('credential metadata in the Dashboard', async ({ page, context }) => {
+  await loginPortalAdmin(page);
+  await page.goto(`${portalEnv.portalUrl}/admin/admin_profile`);
+  const token = (await page.content()).match(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/)![0];
+  const papi = async (p: string, method = 'GET', body?: unknown) => {
+    const r = await fetch(`${portalEnv.portalUrl}/portal-api${p}`, {
+      method, headers: { Authorization: token, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const t = await r.text();
+    try { return JSON.parse(t); } catch { return t; }
+  };
+  const cleanup = async () => {
+    const apps = await papi('/apps');
+    for (const a of Array.isArray(apps) ? apps : []) if (a.Name === APP_NAME) await papi(`/apps/${a.ID}`, 'DELETE');
+  };
+
+  await reloadGateway();
+  await cleanup();
+  const before = await gatewayKeyHashes();
   try {
-    console.log('DASH FWD URL:', fwd.url);
-    await page.goto(`${fwd.url}/`);
-    await page.fill('input[name="username"]', portalAdmin.email);
-    await page.fill('input[name="password"]', portalAdmin.password);
-    await page.click('button[type="submit"]');
-    await page.locator('a.sidebar-nav-link').first().waitFor({ state: 'attached', timeout: 20000 });
-    console.log('DASH LOGGED IN:', page.url());
+    const users = await papi('/users');
+    const alex = users.find((u: any) => u.Email === 'alex.morgan@example.com');
+    const product = (await papi('/products')).find((p: any) => p.Name === 'Acme Orders Product');
+    const plan = (await papi('/plans')).find((p: any) => p.Name === 'Acme Standard Plan');
+    const app = await papi('/apps', 'POST', { Name: APP_NAME, Description: 'Demo', UserID: alex.ID });
+    await papi(`/apps/${app.ID}/provision`, 'PUT', { ProductIDs: [product.ID], PlanID: plan.ID, CatalogueID: 1 });
+    const reqs = await papi('/access_requests');
+    const req = reqs.find((r: any) => r.Client === APP_NAME);
+    await papi(`/access_requests/${req.ID}/approve`, 'PUT');
 
-    await page.goto(`${fwd.url}/keys`);
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1500);
-    console.log('KEYS TEXT:', (await page.locator('body').innerText()).slice(0, 1500));
-    await page.screenshot({ path: `.out/${DIR}/probe-keys-list.png` });
+    const created = (await gatewayKeyHashes()).filter((k) => !before.includes(k));
+    if (created.length !== 1) throw new Error(`Expected one new key, got ${JSON.stringify(created)}`);
 
-    // Click first key row
-    const firstRow = page.locator('.tyk-table tbody tr, table tbody tr').first();
-    if (await firstRow.count()) {
-      await firstRow.locator('a').first().click();
-      await page.waitForLoadState('networkidle');
-      await page.waitForTimeout(1500);
-      console.log('KEY DETAIL URL:', page.url());
-      console.log('KEY TABS:', await page.locator('a, button, li').filter({ hasText: /Configuration|Access Rights|Metadata/i }).allInnerTexts());
-
-      // Click Configurations tab
-      const confTab = page.getByText(/Configurations/i).first();
-      if (await confTab.count()) {
-        await confTab.click();
-        await page.waitForTimeout(1000);
-      }
-      console.log('KEY CONFIG TEXT:', (await page.locator('body').innerText()).slice(0, 2000));
-      await page.screenshot({ path: `.out/${DIR}/probe-key-config.png` });
-
-      const metaHeading = page.getByText('Metadata', { exact: true }).first();
-      if (await metaHeading.count()) {
-        await metaHeading.scrollIntoViewIfNeeded();
-        await page.waitForTimeout(400);
-        await page.screenshot({ path: `.out/${DIR}/probe-key-metadata.png` });
-      }
-    }
+    const dash = await openDashboard(context);
+    await dash.goto(`${portalEnv.dashboardUrl}/keys/${created[0]}`);
+    await dash.getByText('2. Configurations').click();
+    await dash.getByText('ApplicationID', { exact: true }).waitFor();
+    await dash.setViewportSize({ width: 1440, height: 1500 });
+    const meta = dash.getByText('Metadata', { exact: true }).first();
+    await meta.scrollIntoViewIfNeeded();
+    await dash.waitForTimeout(1000);
+    // The key hash and the app ID depend on the stack (organisation ID, database sequence).
+    await replaceText(dash.locator('body'), created[0], '5f3a9c2e7b14d860');
+    await replaceText(dash.locator('body'), /portal-app-\d+/, 'portal-app-2');
+    await dash.evaluate(() => {
+      const leaves = Array.from(document.querySelectorAll('body *')).filter((e) => e.children.length === 0);
+      const i = leaves.findIndex((e) => (e.textContent || '').trim() === 'ApplicationID');
+      const value = leaves.slice(i + 1).find((e) => /^\d+$/.test((e.textContent || '').trim()));
+      if (value) value.textContent = '2';
+    });
+    await shot(dash, `${DIR}/credential-metadata`, { highlight: dash.getByText('ApplicationID', { exact: true }).locator('xpath=ancestor::*[contains(.,"DeveloperID")][1]') });
   } finally {
-    await fwd.close();
+    await cleanup();
   }
 });
