@@ -66,3 +66,38 @@ export async function studioShot(page: Page, name: string, opts: { highlight?: L
   await page.screenshot({ path: path.join(OUT_DIR, name + '.png'), animations: 'disabled' });
   if (opts.highlight) await opts.highlight.evaluate((el, c) => el.classList.remove(c), cls);
 }
+
+export const CHAT_ROOM_NAME = 'OpenAI GPT-4o';
+
+export async function ensureOpenAiSecret(page: Page) {
+  // A chat session needs a non-empty API key. The value is a placeholder: no model call is made.
+  await page.goto(`${studioEnv.url}/admin/secrets/edit/1`);
+  await page.waitForLoadState('networkidle');
+  await page.locator('input[type="password"]').fill('sk-docs-screenshots-placeholder');
+  await page.getByRole('button', { name: /update|save/i }).last().click();
+  await page.waitForTimeout(1500);
+}
+
+export async function ensureChatRoom(page: Page) {
+  await page.goto(`${studioEnv.url}/admin/chats`);
+  await page.waitForLoadState('networkidle');
+  await page.waitForTimeout(800);
+  if (await page.getByText(CHAT_ROOM_NAME, { exact: true }).count()) return;
+  await page.goto(`${studioEnv.url}/admin/chats/new`);
+  await page.waitForLoadState('networkidle');
+  await page.locator('input[name="name"]').fill(CHAT_ROOM_NAME);
+  await page.locator('textarea[name="description"]').fill('General assistant');
+  const pick = async (n: number, label: string) => {
+    await page.locator('.MuiSelect-select, [role="combobox"]').nth(n).click();
+    await page.getByRole('option', { name: label, exact: true }).first().click();
+  };
+  await pick(0, 'gpt-4o');
+  await pick(1, 'OpenAI');
+  await pick(2, 'Default');
+  await page.keyboard.press('Escape');
+  const add = page.getByRole('button', { name: /^add chat$/i }).last();
+  await add.scrollIntoViewIfNeeded();
+  await add.click();
+  await page.waitForURL(/\/admin\/chats$/);
+}
+
