@@ -79,6 +79,13 @@ test('credential metadata in the Dashboard', async ({ page, context }) => {
       const value = leaves.slice(i + 1).find((e) => /^\d+$/.test((e.textContent || '').trim()));
       if (value) value.textContent = '2';
     });
+    // The Dashboard lists the key tags in no fixed order; show the organisation tag first.
+    await dash.evaluate(() => {
+      const leaves = Array.from(document.querySelectorAll('body *')).filter((e) => e.children.length === 0);
+      const org = leaves.find((e) => /^portal-org-/.test((e.textContent || '').trim()))?.parentElement;
+      const app = leaves.find((e) => /^portal-app-/.test((e.textContent || '').trim()))?.parentElement;
+      if (org && app && org.parentElement === app.parentElement) org.parentElement!.insertBefore(org, app);
+    });
     await shot(dash, `${DIR}/credential-metadata`, { highlight: dash.getByText('ApplicationID', { exact: true }).locator('xpath=ancestor::*[contains(.,"DeveloperID")][1]') });
   } finally {
     await cleanup();
