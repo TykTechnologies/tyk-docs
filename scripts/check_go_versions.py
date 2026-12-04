@@ -102,16 +102,19 @@ class Registry:
         return headers
 
     def manifest(self, repo, ref):
-        resp = self.session.get(f"https://registry-1.docker.io/v2/{repo}/manifests/{ref}",
-                                headers=self._headers(repo, MANIFEST_ACCEPT), timeout=30)
-        resp.raise_for_status()
-        return resp.json()
+        return self._get(repo, f"manifests/{ref}", MANIFEST_ACCEPT, 30).json()
 
     def blob(self, repo, digest):
-        resp = self.session.get(f"https://registry-1.docker.io/v2/{repo}/blobs/{digest}",
-                                headers=self._headers(repo), timeout=300)
+        return self._get(repo, f"blobs/{digest}", None, 300).content
+
+    def _get(self, repo, path, accept, timeout):
+        url = f"https://registry-1.docker.io/v2/{repo}/{path}"
+        resp = self.session.get(url, headers=self._headers(repo, accept), timeout=timeout)
+        if resp.status_code == 401:  # Docker Hub tokens expire after 5 minutes
+            self.tokens.pop(repo, None)
+            resp = self.session.get(url, headers=self._headers(repo, accept), timeout=timeout)
         resp.raise_for_status()
-        return resp.content
+        return resp
 
     def go_version(self, image, digest):
         """Return (version, path) for the largest Go binary in the top-most layer that has one."""
