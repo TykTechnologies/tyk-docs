@@ -10,57 +10,54 @@ sidebarTitle: "Health Checks"
 | :------------- | :---------------------- |
 | Community & Enterprise | Self-Managed, Hybrid |
 
-Health checks verify the status of Tyk components (Gateway, Dashboard, Pump) and determine whether they are ready to process traffic or are simply running in an unresponsive or idle state.
+Tyk Gateway and Tyk Pump are available in the Community and Enterprise editions. Tyk Dashboard, Tyk MDCB and Tyk Portal are available in the Enterprise edition only.
 
-### Use cases
+## Overview
+
+Health checks report whether a Tyk component is running and whether it can do its work. Load balancers and container orchestrators use the results to decide when to send requests to a component, or when to restart it.
 
 - **Load Balancer Configuration**: Route traffic only to healthy instances.
 - **Kubernetes Probes**: Automatically restart unhealthy pods or remove them from service.
 - **Monitoring and Alerting**: Track the status of Tyk components and their dependencies (such as Redis, RPC connectivity).
 
-## Health Check Endpoints
+Tyk components provide up to two HTTP endpoints for health checks:
 
-Tyk provides two distinct HTTP endpoints for health checks:
+- **Liveness Probe**: Reports whether the process is running. A failed liveness probe means the component needs a restart.
+- **Readiness Probe**: Reports whether the component can do its work. A load balancer or orchestrator stops sending requests to a component whose readiness probe fails, until the probe passes again. The component keeps running.
 
-- **Liveness Probe (`/hello` or `/health`)**: Indicates if the Tyk process is running and its web server is responsive. It returns `200 OK` if the process is alive, regardless of the status of any dependency such as a Redis datastore.
-- **Readiness Probe (`/ready`)**: <Badge color="orange">Gateway Only</Badge> Indicates whether the Gateway is fully initialized and ready to process traffic. It returns `503 Service Unavailable` if the local in-memory database (typically Redis) is unreachable, or if the Gateway has not completed a successful API reload. Otherwise it returns `200 OK` indicating that it is able to serve traffic, even if the Control Plane (Tyk Dashboard, Tyk MDCB) is unavailable - these are considered non-critical dependencies as the Data Plane Gateway can operate without them.
+| Component | Liveness Endpoint | Readiness Endpoint |
+|-----------|-------------------|--------------------|
+| **Tyk Gateway** | `/hello` | `/ready` |
+| **Tyk Dashboard** | `/hello` | N/A |
+| **Tyk Pump** | `/health` | N/A |
+| **Tyk MDCB** | `/liveness` | `/readiness` |
+| **Tyk Portal** | `/live` | `/ready` |
 
 <Note>
-Health check is implemented in accordance with the [Health Check Response Format for HTTP APIs](https://inadarei.github.io/rfc-healthcheck/) RFC.
+ Two Gateway deployment patterns appear on this page. In a combined deployment, the Gateway connects directly to Tyk Dashboard. In a distributed deployment, Data Plane Gateways connect to Tyk MDCB in the Control Plane.
 </Note>
 
-### Data accuracy
+## Liveness Probe
 
-The Gateway's health is sampled and cached every 10 seconds for both liveness and readiness endpoints. To change the interval, set [liveness_check.check_duration](/tyk-oss-gateway/configuration#liveness_check-check_duration).
+A liveness probe answers one question: is the process running and responding to HTTP requests? Orchestrators restart a component whose liveness probe keeps failing. Each endpoint returns `200 OK` while the process runs, except Tyk Portal during startup. If the process is not running, the connection is refused.
 
-The Dashboard and Pump liveness endpoints return the live status of the component. 
+Two components do more than confirm the process is running: Tyk Gateway reports the health of its dependencies in the response body, and Tyk Portal returns `503` while it starts.
 
-### Probe Endpoints
+| Component | Endpoint | Port | Customization |
+|-----------|----------|------|---------------|
+| **Tyk Gateway** | `/hello` | Gateway listen port, or [control_api_port](/tyk-oss-gateway/configuration#control_api_port) if set | Endpoint only via [health_check_endpoint_name](/tyk-oss-gateway/configuration#health_check_endpoint_name) |
+| **Tyk Dashboard** | `/hello` | Dashboard listen port | Endpoint only via [health_check_endpoint_name](/tyk-dashboard/configuration#health_check_endpoint_name) |
+| **Tyk Pump** | `/health` | `8083` | Endpoint via [health_check_endpoint_name](/tyk-pump/tyk-pump-configuration/tyk-pump-environment-variables#health_check_endpoint_name) <br/> Port via [health_check_endpoint_port](/tyk-pump/tyk-pump-configuration/tyk-pump-environment-variables#health_check_endpoint_port)|
+| **Tyk MDCB** | `/liveness` | `8181` | Port only via [http_port](/tyk-multi-data-centre/mdcb-configuration-options#http_port) |
+| **Tyk Portal** | `/live` | Portal listen port | Not separately configurable |
 
-The Liveness and Readiness endpoints for each component are summarised here. Tyk provides the option to [customize](#customizing-the-endpoint-path) the endpoint paths if required for your integration.
+### Tyk Gateway (`/hello`)
 
-| Component | Liveness Endpoint | Readiness Endpoint | Configuration Key | Introduced In |
-|-----------|-------------------|--------------------|-------------------|---------------|
-| **Gateway** | `/hello` | `/ready` | [health_check_endpoint_name](/tyk-oss-gateway/configuration#health_check_endpoint_name) / [readiness_check_endpoint_name](/tyk-oss-gateway/configuration#readiness_check_endpoint_name) | Liveness: v2.7.5<br/>Readiness: v5.8.3 |
-| **Dashboard** | `/health` | N/A | [health_check_endpoint_name](/tyk-dashboard/configuration#health_check_endpoint_name) | v3.0.0 |
-| **Pump** | `/health` | N/A | [health_check_endpoint_name](/tyk-pump/tyk-pump-configuration/tyk-pump-environment-variables#health_check_endpoint_name) | Pump v0.8.5 |
+This endpoint always returns `200 OK` while the Gateway process runs, whatever the state of its dependencies. The response body reports the health of each dependency for monitoring and alerting. See the API reference for [/hello](/api-reference/health-checking/check-the-health-of-the-tyk-gateway) for the full schema.
 
-#### Customizing the endpoint path
+#### Response
 
-For some integrations, the default endpoint paths are not suitable, so Tyk provides a simple method to customise them as required.
-
-Simply set the required endpoint name using the configuration key for the appropriate probe endpoint:
-
-- **Liveness probe**: `health_check_endpoint_name` (all components)
-- **Readiness probe**:`readiness_check_endpoint_name` (Gateway only)
-
-If you set [control_api_port](/tyk-oss-gateway/configuration#control_api_port), the Gateway serves its liveness and readiness endpoints only on that port.
-
-### Response Format
-
-#### Tyk Gateway
-
-The Gateway's `/hello` and `/ready` endpoints return a structured JSON response. Both endpoints reflect the [most recently cached](#data-accuracy) status. See the API reference for [/hello](/api-reference/health-checking/check-the-health-of-the-tyk-gateway) and [/ready](/api-reference/health-checking/check-if-the-tyk-gateway-is-ready-to-serve-requests) for the full schema:
+The response body is JSON in the format of the [Health Check Response Format for HTTP APIs](https://inadarei.github.io/rfc-healthcheck/) RFC.
 
 ```json
 {
@@ -75,32 +72,162 @@ The Gateway's `/hello` and `/ready` endpoints return a structured JSON response.
 }
 ```
 
-`redis` always appears in `details`. `dashboard` and `rpc` appear only when the corresponding dependency applies to this Gateway. See the table below. Not every deployment shows all three keys.
+The `details` section reports the dependency checks that apply to this Gateway. The configuration decides which entries appear.
 
-The `status` field summarises the check results, but liveness and readiness apply different rules to reach it:
-
-| Endpoint | How `status` is decided | HTTP Code |
-|----------|--------------------------|-----------|
-| `/hello` | `pass` if every checked dependency succeeds. `fail` if every one of them fails. `warn` for any other mix. | Always `200`, regardless of status. |
-| `/ready` | `pass` only if Redis is reachable and the Gateway has completed a successful API reload. No other dependency affects this result. | `200` for `pass`, `503` otherwise. |
+| Key | Dependency | Returned when |
+|-----|------------|--------------|
+| `redis` | The [in-memory database](/api-management/in-memory-database) | Always |
+| `dashboard` | Tyk Dashboard | `use_db_app_configs` is enabled (combined deployment) |
+| `rpc` | Tyk MDCB | `policies.policy_source` is `rpc` (distributed deployment), see the note below |
 
 <Note>
-A failing Tyk Dashboard (`dashboard`) or Tyk MDCB (`rpc`) connection will cause the liveness endpoint response to indicate a `status` of `warn` or `fail`, but it does not affect the `status` returned by the readiness endpoint - this depends only on the Gateway's ability to handle traffic.
-
-This keeps a Gateway that has already loaded its APIs serving traffic during a control plane outage. A Gateway that cannot reach Redis, or has not finished its first reload, is kept out of service instead, with the readiness endpoint returning `503`.
-
-See [Health Check Examples](#health-check-examples) below.
+The `rpc` check depends on `policies.policy_source`, and ignores `slave_options.use_rpc`. The [Data Plane Gateway configuration](/api-management/mdcb#data-plane-gateway-configuration) sets both, so a Data Plane Gateway set up this way reports `rpc`. A Gateway that sets `slave_options.use_rpc` and loads Policies from another source has no `rpc` entry.
 </Note>
 
-Each entry in `details` reports one dependency the Gateway checked:
+For each dependency check in `details`, the response provides:
 
-| Key | Present when | Affects |
-|-----|---------------|---------|
-| `redis` | Always. | Liveness (`warn` or `fail`) and readiness (`503`). |
-| `dashboard` | `use_db_app_configs` is enabled (Dashboard-managed APIs). | Liveness only. |
-| `rpc` | `policies.policy_source` is `rpc` (an MDCB Hybrid or Worker Gateway). | Liveness only. |
+| Element | Description |
+|---------|-------------|
+| `status` | `pass` or `fail` |
+| `componentType` | `datastore` for `redis`, `system` for `dashboard` and `rpc` |
+| `time` | Timestamp for the status check |
+| `output` | If `status` is `fail`, a short text describing the failure, for example `Could not connect to RPC` |
 
-When `/ready` returns `503`, the response body is a simple error object instead of the structure above:
+The `status` field summarizes the dependency checks.
+
+| `status` | Meaning |
+|----------|---------|
+| `pass` | Every check succeeds. |
+| `warn` | Some checks succeed and some fail. |
+| `fail` | Every check fails. |
+
+#### Data Freshness
+
+By default, dependency checks are sampled every 10 seconds and the results are cached, so `details` can be up to one interval old. To change the interval, set [liveness_check.check_duration](/tyk-oss-gateway/configuration#liveness_check-check_duration). Until the first check completes, `status` is `pass` and `details` is empty.
+
+See [Example Responses](#example-responses) for responses in different failure scenarios.
+
+### Tyk Dashboard (`/hello`)
+
+This endpoint returns `200 OK` with the following body while the Tyk Dashboard process runs. See the [API reference](/api-reference/system/health-check-endpoint) for the full schema.
+
+```json
+{"status": "ok"}
+```
+
+### Tyk Pump (`/health`)
+
+This endpoint returns `200 OK` with the following body while the Tyk Pump process runs. The response is the same whatever the state of Redis and the configured pump backends.
+
+```json
+{"status": "ok"}
+```
+
+### Tyk MDCB (`/liveness`)
+
+This endpoint always returns `200 OK` with the following body while the Tyk MDCB process runs.
+
+```json
+{"status": "pass", "status_code": 200}
+```
+
+<Note>
+  Tyk MDCB also serves a legacy `/health` endpoint on the same port. It returns the plain text `OK`.
+</Note>
+
+### Tyk Portal (`/live`)
+
+During the startup phase, the liveness endpoint also acts as a startup check: it returns `503`. Once the Portal is running, it returns `200 OK`.
+
+| Phase | Response | When |
+|-------|----------|------|
+| Startup | `503 Service Unavailable` | Until the Portal moves to Bootstrap or Running phase |
+| Bootstrap | `200 OK` | Until the first admin user is created (typically on first boot) |
+| Running | `200 OK` | - |
+
+The body is JSON with a `code` element (the text of the HTTP status) and a `message` element. A `200` returns `{"code": "OK", "message": "Success"}`. A `503` during startup returns `{"code": "Service Unavailable", "message": "Unavailable"}`.
+
+During the startup phase, the Portal connects to its database, prepares its themes and, on the first start, creates its initial data.
+
+The `503` during startup means a liveness probe that begins too early counts failures and can restart the pod before startup finishes. Give the probe a start delay that covers startup.
+
+During the bootstrap phase, only the [bootstrap API](/portal/install#bootstrapping-the-portal-via-the-api) is available, so a `200` does not mean the Portal is serving users. The `200` prevents a restart while the Portal waits for the first admin user.
+
+## Readiness Probe
+
+A readiness probe answers a different question: can the component do its work now? Readiness endpoints return `200 OK` when the component can do its work, and `503 Service Unavailable` when it cannot. The load balancer or orchestrator that polls the endpoint decides what happens next. It typically stops sending requests to a component whose probe fails, and resumes when the probe passes again. The component keeps running throughout.
+
+Tyk Gateway, Tyk MDCB and Tyk Portal provide a readiness probe. Tyk Dashboard and Tyk Pump do not.
+
+| Component | Endpoint | Port | Customization |
+|-----------|----------|------|---------------|
+| **Tyk Gateway** | `/ready` | Gateway listen port, or [control_api_port](/tyk-oss-gateway/configuration#control_api_port) if set | Endpoint only via [readiness_check_endpoint_name](/tyk-oss-gateway/configuration#readiness_check_endpoint_name) |
+| **Tyk MDCB** | `/readiness` | `8181` | Port only via [http_port](/tyk-multi-data-centre/mdcb-configuration-options#http_port) |
+| **Tyk Portal** | `/ready` | Portal listen port | Not separately configurable |
+
+### Tyk Gateway (`/ready`)
+
+This endpoint reports whether the Gateway can serve API requests. It returns `200 OK` when all of the following are true, and `503 Service Unavailable` otherwise:
+
+- Redis is reachable.
+- The Gateway has completed its initial load of Policies and API definitions.
+- The Gateway is not shutting down.
+
+<Note>
+  From Tyk Gateway 5.14.0, `/ready` returns `503` as soon as `SIGTERM`, `SIGINT` or `SIGQUIT` is received, so that load balancers stop directing traffic to the Gateway.
+</Note>
+
+After the initial load, the Gateway stays ready if the Control Plane (Tyk Dashboard or Tyk MDCB, which supply the API definitions and Policies) is unavailable, because the definitions and Policies already loaded stay in use.
+
+#### Response
+
+The endpoint returns `200 OK` when the Gateway is ready to serve API traffic and `503 Service Unavailable` when it is not.
+
+**Ready (200)**
+
+The response body is JSON in the format of the [Health Check Response Format for HTTP APIs](https://inadarei.github.io/rfc-healthcheck/) RFC.
+
+```json
+{
+  "status": "pass",
+  "version": "v5.15.0",
+  "description": "Tyk GW Ready",
+  "details": {
+    "redis": { "status": "pass", "componentType": "datastore", "time": "..." },
+    "dashboard": { "status": "pass", "componentType": "system", "time": "..." },
+    "rpc": { "status": "pass", "componentType": "system", "time": "..." }
+  }
+}
+```
+
+| Element | Description |
+|---------|-------------|
+| `status` | Always `pass` in a `200` response |
+| `version` | The Gateway version |
+| `description` | The fixed text `Tyk GW Ready` |
+| `details` | The results of the dependency checks that apply to this Gateway; empty until the first check has completed |
+| `details.redis` | In-memory database availability; always `pass` in a `200` response |
+| `details.dashboard` | Tyk Dashboard connection; returned when `use_db_app_configs` is enabled (combined deployment) |
+| `details.rpc` | Tyk MDCB connection; returned when `policies.policy_source` is `rpc` (distributed deployment) |
+
+<Note>
+The `rpc` check depends on `policies.policy_source`, and ignores `slave_options.use_rpc`. The [Data Plane Gateway configuration](/api-management/mdcb#data-plane-gateway-configuration) sets both, so a Data Plane Gateway set up this way reports `rpc`. A Gateway that sets `slave_options.use_rpc` and loads Policies from another source has no `rpc` entry.
+</Note>
+
+For each dependency check in `details`, the response provides:
+
+| Element | Description |
+|---------|-------------|
+| `status` | `pass` or `fail` |
+| `componentType` | `datastore` for `redis`, `system` for `dashboard` and `rpc` |
+| `time` | Timestamp for the status check |
+| `output` | If `status` is `fail`, a short text describing the failure, for example `Could not connect to RPC` |
+
+The `dashboard` and `rpc` entries can report `fail` in a `200` response. These failures do not make the Gateway unready.
+
+**Not Ready (503)**
+
+The body has two fields, `status` and `message`, and the `message` identifies the cause:
 
 ```json
 {
@@ -109,41 +236,161 @@ When `/ready` returns `503`, the response body is a simple error object instead 
 }
 ```
 
-#### Tyk Dashboard and Tyk Pump
+| Cause | `message` |
+|-------|-----------|
+| Gateway is shutting down | `Gateway is shutting down` |
+| Redis is not reachable | `Redis connection not available` |
+| Initial load of Policies and API definitions has not completed | `A successful API reload did not happen` |
 
-Both return the [live status](#data-accuracy) of the component, with no caching. See the [API reference](/api-reference/system/health-check-endpoint) for the Dashboard `/hello` endpoint.
+The checks are performed in the order shown in the table. When more than one cause applies, `message` reports the first listed.
+
+See the API reference for [/ready](/api-reference/health-checking/check-if-the-tyk-gateway-is-ready-to-serve-requests) for the full schema, and [Example Responses](#example-responses) for responses in different failure scenarios.
+
+#### Data Freshness
+
+Dependency checks are sampled every 10 seconds by default and the results are cached, so the Redis condition and `details` can be up to one interval old. The shutdown and initial load conditions are evaluated on every request. To change the interval, set [liveness_check.check_duration](/tyk-oss-gateway/configuration#liveness_check-check_duration).
+
+### Tyk MDCB (`/readiness`)
+
+This endpoint reports whether Tyk MDCB can serve Data Plane Gateways. It returns `200 OK` when all of the following checks pass, and `503 Service Unavailable` otherwise:
+
+| Check (`name`) | What it tests |
+|----------------|---------------|
+| `mongo` or `postgres` | The persistent database, whichever is configured, is reachable |
+| `redis` | Redis is reachable |
+| `gorpc` | The RPC listener of Tyk MDCB is serving |
+
+Data Plane Gateways connect to the RPC listener on [listen_port](/tyk-multi-data-centre/mdcb-configuration-options#listen_port). The `gorpc` check reflects the listener only, regardless of whether any Data Plane Gateways are connected.
+
+#### Response
+
+The endpoint returns `200 OK` when all checks pass and `503 Service Unavailable` when any check fails. The body is JSON.
+
+**Ready (200)**
 
 ```json
-{"status": "ok"}
+{
+  "status": "pass",
+  "status_code": 200,
+  "components": [
+    { "name": "postgres", "status": "pass", "observation_ts": "..." },
+    { "name": "redis", "status": "pass", "observation_ts": "..." },
+    { "name": "gorpc", "status": "pass", "observation_ts": "..." }
+  ]
+}
 ```
 
-HTTP 200 is returned when the service is running.
+| Element | Description |
+|---------|-------------|
+| `status` | `pass` when all checks pass, `fail` when any check fails |
+| `status_code` | The HTTP status code of the response: `200` or `503` |
+| `components` | The result of each check, in the order listed above |
+| `components[].name` | `mongo` or `postgres`, `redis`, or `gorpc` |
+| `components[].status` | `pass` or `fail` |
+| `components[].observation_ts` | Timestamp of the check that produced the result |
 
-Neither endpoint checks a dependency, so there is no error response. A `200` here confirms only that the process is alive. If the process is not running, the connection is refused instead of returning an HTTP response.
+**Not Ready (503)**
 
-<Warning>
-**Security Best Practice**
+The body has the same structure. The top-level `status` is `fail`, `status_code` is `503`, and each failed check has `status` set to `fail`. The response contains no error text, so `components[].name` identifies the cause:
 
-Health check responses include the Gateway's version and details about internal dependencies, including error messages when a check fails. Restrict access to these endpoints to trusted internal systems, such as your container orchestrator, load balancers, and monitoring stack. Do not expose them to the public internet.
-</Warning>
+```json
+{
+  "status": "fail",
+  "status_code": 503,
+  "components": [
+    { "name": "postgres", "status": "pass", "observation_ts": "..." },
+    { "name": "redis", "status": "fail", "observation_ts": "..." },
+    { "name": "gorpc", "status": "pass", "observation_ts": "..." }
+  ]
+}
+```
+
+See [Redis Unavailable](#redis-unavailable) for a complete response.
+
+#### Data Freshness
+
+The database and `redis` checks are sampled every 10 seconds by default and the results are cached, so these results can be up to one interval old. `observation_ts` shows when the sample was taken. The `gorpc` check is evaluated on every request. To change the interval, set [healthcheck.cache_renewal_period](/tyk-multi-data-centre/mdcb-configuration-options#healthcheck-cache_renewal_period).
+
+### Tyk Portal (`/ready`)
+
+This endpoint reports whether Tyk Portal can reach its database. It returns `200 OK` when a ping of the Portal database succeeds, and `503 Service Unavailable` otherwise. The ping runs on every request. A failure of the asset storage that serves themes and images does not change the result.
+
+| Phase | Response |
+|-------|----------|
+| Startup | `503 Service Unavailable` |
+| Bootstrap | `200 OK` if the database ping succeeds |
+| Running | `200 OK` if the database ping succeeds, otherwise `503 Service Unavailable` |
+
+During the bootstrap phase, only the [bootstrap API](/portal/install#bootstrapping-the-portal-via-the-api) is available, so a `200` does not mean the Portal is serving users. The `200` keeps the pod in its Service, so that the bootstrap request can reach it.
+
+#### Response
+
+The body is JSON with the following elements:
+
+| Element | Description |
+|---------|-------------|
+| `code` | The text of the HTTP status code: `OK` or `Service Unavailable` |
+| `message` | A short description of the result |
+
+**Ready (200)**
+
+```json
+{
+  "code": "OK",
+  "message": "Success"
+}
+```
+
+**Not Ready (503)**
+
+The `message` identifies the cause:
+
+```json
+{
+  "code": "Service Unavailable",
+  "message": "database is not ready"
+}
+```
+
+| Cause | `message` |
+|-------|-----------|
+| Startup has not completed | `Unavailable` |
+| Database ping fails | `database is not ready` |
 
 ## Deployment Configuration
 
 ### Non-Kubernetes
 
-Point your load balancer or external monitoring system at the Gateway's liveness endpoint (default: `/hello`) to check that the Gateway is up. You can use the readiness endpoint (default: `/ready`) to check that it is ready to handle API client requests.
+Point your load balancer or external monitoring system at the liveness endpoint of the component to check that it is up. For Tyk Gateway, Tyk MDCB and Tyk Portal, you can also use the readiness endpoint to check that the component can do its work. For example, a load balancer in front of several Gateways can use `/ready` to send requests only to Gateways that are ready. See [Liveness Probe](#liveness-probe) and [Readiness Probe](#readiness-probe) for the paths and ports.
 
-### Kubernetes (Helm)
+### Kubernetes
 
-When deploying Tyk Gateway on Kubernetes, use `/hello` for the liveness probe and `/ready` for the readiness probe. Do not use `/ready` for the liveness probe. Kubernetes then restarts pods during an in-memory storage outage or a slow startup. Configure the probes via `gateway.livenessProbe` and `gateway.readinessProbe` in your Helm `values.yaml`. If you set `control_api_port`, use that port in both probes:
+Use the liveness endpoint of a component for its liveness probe, and its readiness endpoint for its readiness probe. Tyk Dashboard and Tyk Pump have no readiness endpoint, so configure only a liveness probe for them.
+
+<Warning>
+  Do not use a readiness endpoint for a liveness probe. Kubernetes would then restart pods when a dependency, such as the in-memory database, is temporarily unavailable or while the component is still starting. A restart does not fix either condition.
+</Warning>
+
+#### Using Tyk's Helm Charts
+
+**Tyk Gateway**
+
+The Tyk Gateway Helm chart probes `/hello` for both liveness and readiness by default. To check readiness with `/ready`, set `gateway.readinessProbe` in your `values.yaml`. A probe that you set replaces the chart default for that probe in full, including its `scheme` and port. Add `scheme: HTTPS` if the Gateway serves TLS, and use the control port in every probe if you set `control_api_port`.
+
+The following example adds a startup probe, so Kubernetes holds the liveness and readiness probes until the initial load of Policies and API definitions is complete:
 
 ```yaml expandable
 gateway:
+  startupProbe:
+    httpGet:
+      path: /ready
+      port: 8080
+    periodSeconds: 5
+    failureThreshold: 60
   livenessProbe:
     httpGet:
       path: /hello
       port: 8080
-    initialDelaySeconds: 10
     periodSeconds: 10
     timeoutSeconds: 5
     failureThreshold: 3
@@ -151,7 +398,6 @@ gateway:
     httpGet:
       path: /ready
       port: 8080
-    initialDelaySeconds: 15
     periodSeconds: 10
     timeoutSeconds: 5
     failureThreshold: 3
@@ -160,21 +406,73 @@ gateway:
 <Note>
 The readiness endpoint requires Tyk Gateway v5.8.3 or later. On earlier versions, `/ready` does not exist and the probe fails permanently, so the pod never becomes ready.
 
-If you run an earlier version, point `readinessProbe` at `/hello` instead. This is a weaker check, since `/hello` always returns `200 OK`, but it avoids blocking traffic to the pod.
+If you run an earlier version, point `readinessProbe` at `/hello` and omit the startup probe. `/hello` always returns `200 OK`, so this is a weaker check, but it avoids blocking traffic to the pod.
 </Note>
 
+A Gateway with many APIs takes longer to load them. Until the first load finishes, `/hello` returns `200 OK` and `/ready` returns `503`. The liveness probe passes and the readiness probe keeps the pod out of service, so neither restarts the pod. The startup probe in the example restarts the container if `/ready` has not succeeded within `periodSeconds` x `failureThreshold` (5 seconds x 60, or 5 minutes). Set this period to longer than the slowest startup you expect, and check the startup time in the pod logs.
+
+**Tyk Dashboard**
+
+The Tyk Dashboard Helm chart sets a liveness probe and a readiness probe on `/hello` and the Dashboard container port, using HTTPS when TLS is enabled for the Dashboard. Both probes use the same endpoint, and the chart has no `values.yaml` settings for them.
+
+**Tyk Pump**
+
+The Tyk Pump Helm chart disables the health check by default. To enable it, set `pump.healthCheckService.enabled` in your `values.yaml`:
+
+```yaml
+pump:
+  healthCheckService:
+    enabled: true
+```
+
+If the health check is enabled, the chart then:
+- sets the endpoint name to `hello` via `pump.healthCheckService.path`
+- sets the port to `8083` via `pump.healthCheckService.port`
+- adds a liveness probe and a readiness probe on that path and port
+- creates a Service for the health check port
+
+To tune the probe timings, set `pump.livenessProbe` and `pump.readinessProbe`. Because Tyk Pump has no readiness endpoint, the readiness probe reports only that the process runs.
+
+**Tyk MDCB**
+
+Tyk MDCB serves both endpoints on its [http_port](/tyk-multi-data-centre/mdcb-configuration-options#http_port). The `tyk-mdcb` Helm chart has no probe values, so add the following container probes to the Tyk MDCB container spec in your manifests, for example with a Kustomize patch or a Helm post-renderer. They use the default port:
+
+```yaml expandable
+livenessProbe:
+  httpGet:
+    path: /liveness
+    port: 8181
+readinessProbe:
+  httpGet:
+    path: /readiness
+    port: 8181
+```
+
+**Tyk Portal**
+
+Use `/live` and `/ready` on the Portal listen port. Both endpoints return `503` during [startup](#tyk-portal-/live), so a liveness probe that begins too early can restart the pod. The Tyk Portal Helm chart sets `initialDelaySeconds: 60` for both probes by default. Keep at least this delay if you set your own probes, and increase it if the Portal takes longer to start. See [Kubernetes bootstrap failures](/portal/troubleshooting/kubernetes-bootstrap-failures).
+
+### Restricting Access
+
 <Warning>
-Set `initialDelaySeconds` high enough for the Gateway to load all its API definitions before Kubernetes probes it. A Gateway with many APIs can take longer to become ready than the `10`-`15` second defaults shown above allow.
+**Security Best Practice**
 
-Too short a delay lets Kubernetes repeatedly restart a Gateway that is still starting up. This causes a `CrashLoopBackOff`. Start with a higher value, such as `60`-`120` seconds, for a Gateway that loads hundreds of APIs. Then tune it down based on the startup time you see in the pod logs.
-
+Be aware that the health check responses from some Tyk components include version information and details about internal dependencies. You should restrict access to these endpoints only to trusted internal systems, such as your container orchestrator, load balancers, and monitoring stack. Do not expose them to the public internet.
 </Warning>
 
-## Health Check Examples
+- **Tyk Gateway**: `/hello` and `/ready` share the API listen port by default, so they are reachable wherever API traffic is. Set [control_api_port](/tyk-oss-gateway/configuration#control_api_port) to serve them only on a separate port, and leave that port out of your Ingress and public load balancer. Kubernetes probes reach the pod directly, so the Service does not need to publish it.
+- **Tyk Dashboard**: The `/hello` endpoint shares the Dashboard listen port, so it is reachable wherever Dashboard traffic is. Its response carries no version or dependency details. If required, restrict it at the Ingress or load balancer.
+- **Tyk Pump**: The health check carries no version or dependency details in its response. When `enable_http_profiler` is set, the same port also serves `/debug/pprof`. Keep the port out of your Ingress and public load balancer.
+- **Tyk MDCB**: Keep the [http_port](/tyk-multi-data-centre/mdcb-configuration-options#http_port) (`8181` by default) out of your Ingress and public load balancer.
+- **Tyk Portal**: The probes share the Portal listen port. Their responses carry no version or dependency details.
 
-The following examples pair `/hello` and `/ready` responses for the same scenario, so you can see exactly how liveness and readiness diverge. For a description of `status` values, HTTP codes, and `details` entries, see [Response Format](#response-format).
+## Example Responses
 
-### All Checks Pass
+### Tyk Gateway
+
+The following examples pair `/hello` and `/ready` responses for the same scenario, so you can see exactly how liveness and readiness diverge. For a description of `status` values, HTTP codes, and `details` entries, see [Tyk Gateway Liveness](#tyk-gateway-/hello) and [Tyk Gateway Readiness](#tyk-gateway-/ready).
+
+#### All Checks Pass
 
 Both endpoints return `200 OK` with a `pass` status.
 
@@ -216,11 +514,11 @@ Content-Type: application/json
 }
 ```
 
-### In-Memory Storage Unavailable
+#### In-Memory Storage Unavailable
 
-The [in-memory database](/api-management/in-memory-database) (typically Redis) is a critical dependency for the Gateway and so affects the response from both endpoints: 
+The [in-memory database](/api-management/in-memory-database) (typically Redis) is a critical dependency for the Gateway and so affects the response from both endpoints. This example uses a Gateway that checks only Redis, such as an Open Source Gateway:
 
-- `/hello` degrades to `warn` and keeps returning `200 OK`.
+- `/hello` reports `fail`, since the only checked dependency has failed, and keeps returning `200 OK`. If the Gateway also checks a dependency that passes, such as Tyk Dashboard, the status is `warn`.
 - `/ready` returns `503`, since the Gateway cannot serve API traffic without this.
 
 ```http expandable
@@ -238,7 +536,7 @@ Content-Type: application/json
       "time": "2026-09-08T09:14:21Z"
     }
   },
-  "status": "warn",
+  "status": "fail",
   "version": "v5.15.0"
 }
 ```
@@ -254,7 +552,7 @@ Content-Type: application/json
 }
 ```
 
-### Distributed Deployment: In-Memory Storage and Tyk MDCB Unavailable
+#### Distributed Deployment: In-Memory Storage and Tyk MDCB Unavailable
 
 A Data Plane Gateway connects to Tyk MDCB over RPC. A failed RPC check affects `/hello` the same way a failed Tyk Dashboard check does for the [combined deployment](#combined-deployment-tyk-dashboard-unreachable). On its own, it does not cause `/ready` to return `503`. The Data Plane's local in-memory storage has also failed in this example, so `/ready` returns `503` for that reason.
 
@@ -295,9 +593,9 @@ Content-Type: application/json
 }
 ```
 
-### Combined Deployment: Tyk Dashboard Unreachable
+#### Combined Deployment: Tyk Dashboard Unreachable
 
-For a combined deployment, where the Gateway connects directly to Tyk Dashboard, the Dashboard connection is not critical to readiness. `/hello` reports `warn`, but `/ready` still returns `200 OK`. This keeps a Gateway that has already loaded its APIs serving traffic during a control plane outage.
+For a combined deployment, where the Gateway connects directly to Tyk Dashboard, the Dashboard connection is not critical to readiness. `/hello` reports `warn`, but `/ready` still returns `200 OK`. This keeps a Gateway that has already loaded its APIs serving traffic during a Control Plane outage.
 
 ```http expandable
 $ http :8080/hello
@@ -349,7 +647,7 @@ Content-Type: application/json
 }
 ```
 
-### Combined Deployment: In-Memory Storage and Tyk Dashboard Both Unavailable
+#### Combined Deployment: In-Memory Storage and Tyk Dashboard Both Unavailable
 
 `/hello` reports `fail`, since every checked dependency has failed, but it still returns `200 OK` because the Gateway itself is responsive. `/ready` returns `503` because of the failed critical dependency (in-memory storage).
 
@@ -390,9 +688,9 @@ Content-Type: application/json
 }
 ```
 
-### Gateway Not Yet Ready
+#### Gateway Not Yet Ready
 
-Immediately after startup, the in-memory storage can be healthy while the Gateway is still loading its API definitions. `/ready` returns `503` until the first reload completes. A reload with zero APIs counts. With Tyk Dashboard or Tyk MDCB, the first reload needs their APIs and Policies, or the Tyk MDCB emergency backup. `/hello` is unaffected, since it does not check reload state.
+Immediately after startup, the in-memory storage can be healthy while the Gateway is still loading its API definitions. `/ready` returns `503` until the first API load action completes. A load with zero APIs counts. With Tyk Dashboard or Tyk MDCB, the first load needs their APIs and Policies, or the Tyk MDCB emergency backup. `/hello` is unaffected, since it does not check API load state.
 
 ```http
 $ http :8080/ready
@@ -405,7 +703,7 @@ Content-Type: application/json
 }
 ```
 
-### Gateway Shutting Down
+#### Gateway Shutting Down
 
 From Tyk Gateway 5.14.0, when the Gateway receives `SIGTERM`, `SIGINT` or `SIGQUIT`, `/ready` returns `503` immediately so Kubernetes stops routing new requests to the pod before it stops accepting connections. See [Graceful Shutdown](/planning-for-production/ensure-high-availability/graceful-shutdown).
 
@@ -417,5 +715,39 @@ Content-Type: application/json
 {
   "status": "error",
   "message": "Gateway is shutting down"
+}
+```
+
+### Tyk MDCB
+
+#### Redis Unavailable
+
+Tyk MDCB lists every readiness check in the `components` array. Redis is a required check, so its failure sets the `status` to `fail` and the HTTP code to `503`. The response names the failed check but gives no error message.
+
+```http expandable
+$ http :8181/readiness
+HTTP/1.1 503 Service Unavailable
+Content-Type: application/json
+
+{
+  "status": "fail",
+  "status_code": 503,
+  "components": [
+    {
+      "name": "postgres",
+      "status": "pass",
+      "observation_ts": "2026-09-08T09:25:11Z"
+    },
+    {
+      "name": "redis",
+      "status": "fail",
+      "observation_ts": "2026-09-08T09:25:11Z"
+    },
+    {
+      "name": "gorpc",
+      "status": "pass",
+      "observation_ts": "2026-09-08T09:25:11Z"
+    }
+  ]
 }
 ```
