@@ -114,6 +114,61 @@ The following optional fields are also available:
 | `CustomUserIDField` | The IdP claim to use as the user's unique identifier. If not set, TIB uses the standard subject claim. |
 | `SSOOnlyForRegisteredUsers` | If `true`, only users who already have an admin account in the Portal can log in. No new admin accounts are created. Defaults to `false`. Enforced from Portal 1.20.0. |
 
+### Login Without a Matching IdP Group
+
+<Note>
+Available from Tyk Developer Portal vX.Y.Z
+</Note>
+
+{/* Reviewer: replace vX.Y.Z with the Portal release that ships the admin SSO default User Group and the sign-in check for admins without a Role. */}
+
+At each login through an admin profile, the Portal reads the user's IdP groups. An IdP group places the user when `UserGroupMapping` maps it to a User Group. Two profile fields control a login that no IdP group places:
+
+| Field | Description |
+|---|---|
+| `DefaultAdminUserGroupID` | The ID of a User Group, as a string. A login that no IdP group places joins this User Group. |
+| `EnableSafeFallbackSSO` | Used only when the profile has no usable default User Group. When `true` (Safe), the login of a new user is refused and no account is created. When `false` (Unsafe), a new user is created as a Super Admin, as in earlier versions. |
+
+For a user with no account, the Portal applies these rules in order:
+
+1. An IdP group mapped to `super_admin` creates the user as a Super Admin.
+2. IdP groups that place the user create an account with the Admin role, in the mapped User Groups.
+3. With a default User Group, the Portal creates an account with the Admin role in that User Group.
+4. With no default User Group, Safe refuses the login and Unsafe creates the user as a Super Admin.
+
+For an existing admin whose User Groups come from SSO, the same order applies at each login that carries a group list. The memberships that SSO added and that no longer match are removed. An existing admin whom nothing places and who is not a Super Admin is refused on Safe and on Unsafe, and their memberships do not change. SSO never makes an existing admin a Super Admin through the fallback. A Super Admin whom nothing places still signs in.
+
+A login through a [standalone TIB](#using-standalone-tib) does not tell the Portal which profile it used. The Portal handles it as if the profile had no default User Group and `EnableSafeFallbackSSO` were `false`, as in earlier versions.
+
+<Warning>
+On Unsafe, with no default User Group, a new user who can sign in at the identity provider and matches no IdP group becomes a Super Admin. Set `DefaultAdminUserGroupID` to a User Group that holds a Role, or set `EnableSafeFallbackSSO` to `true`, to stop this.
+</Warning>
+
+### Admins Without a Role
+
+An admin who is not a Super Admin needs a Role to sign in. The Role can come from a User Group or be given to the admin directly. At an SSO login, an admin whose User Groups come from SSO needs a Role through a User Group. The Portal refuses an admin who holds no Role at each way of signing in:
+
+| Sign-in | Result |
+|---|---|
+| SSO login | The login page shows "Your account couldn't be set up. Ask your administrator to check the SSO profile's User Group mappings." |
+| Password login | The login page shows the same text. No session is opened. |
+| Admin API token | The request gets `403` with the body `{"message": "Forbidden"}`. |
+
+The owner account and Super Admins are never refused for this reason.
+
+At an SSO login, the Portal checks the Role after it updates the user's memberships. A new user whose User Groups give no Role is refused and no account is created. When the login removes the last User Group that gives an existing admin a Role, the login is refused, the removed memberships stay removed, and the Portal marks the account inactive. The next SSO login that gives the admin a Role makes the account active again. An account that a Super Admin deactivated by hand stays inactive, and its login shows "User must be registered and active to login".
+
+The Portal writes one log line, `admin SSO login`, for each login through an admin profile. The line holds the profile ID, the user ID and the outcome: `user_groups`, `default_user_group`, `super_admin`, `super_admin_fallback`, `unchanged` or `refused`. A refused login also holds `refusal_reason`: `fallback_refused` or `no_role`. Where it applies, `settings_hint` names the profile field to check.
+
+If the Portal stops after it creates an admin at an SSO login and before it sends the welcome email or the user registration event, the account stays, and the email and the event are not sent again.
+
+### Upgrade Notes for Admin SSO
+
+- Existing admin profiles have no default User Group and keep the behavior of earlier versions for new users, unless you set `DefaultAdminUserGroupID` or `EnableSafeFallbackSSO`.
+- After the upgrade, an admin who is not a Super Admin and holds no Role cannot sign in with SSO, with a password or with an admin API token. Before you upgrade, give each admin a Role, directly or through a User Group, or make them a Super Admin.
+- An existing admin whose User Groups come from SSO, and whose login carries IdP groups that match no mapping, is refused until you map one of their IdP groups or set `DefaultAdminUserGroupID`. Check `UserGroupMapping` and the `settings_hint` of the `admin SSO login` log line.
+- During a rolling update, Portal instances that run the earlier version still let an admin with no Role sign in with a password, and instances that run the new version refuse them. An SSO login that starts on an instance with the earlier version and ends on one with the new version is handled as if the profile had no default User Group and `EnableSafeFallbackSSO` were `false`.
+
 ## API Consumer Login
 
 When a user authenticates, the IdP returns a set of attributes about them, such as their name, email address, and group membership. TIB receives these attributes as a key-value map.
