@@ -7,8 +7,10 @@ in it, and reads the Go version that the binary was built with. It then compares
 that version with the Golang row of the 3rd party dependencies table in the same
 release section:
 
-- The Go minor version in the row (for example, 1.26) must match the binary.
-- If the row gives a patch version (for example, 1.26.10), it must match the binary.
+- The row must give the patch version (for example, 1.26.10), and it must match the binary.
+
+A release section runs from its X.Y.Z release heading to the next heading of
+level 1-3. Sections without a pinned image or a Golang row are skipped.
 
 Use --changed-since <git ref> to check only the release sections changed since that ref.
 """
@@ -22,7 +24,7 @@ import subprocess
 import sys
 import tarfile
 
-from check_docker_digests import DEFAULT_GLOB, MANIFEST_ACCEPT, find_pulls
+from check_docker_digests import DEFAULT_GLOB, MANIFEST_ACCEPT, find_pulls, release_sections, section_at
 
 GO_ROW_RE = re.compile(r"^\|\s*\[(?:Golang|Go)\]\([^)]*\)\s*\|\s*([^|]*)\|")
 GO_VERSION_RE = re.compile(r"\b1\.\d+(?:\.\d+)?\b")
@@ -40,18 +42,17 @@ def go_rows(path):
     return rows
 
 
-def attach_go_rows(pulls):
-    """Give each pull the last Golang row between it and the previous pull in the same file."""
-    rows_by_file = {}
-    previous = {}
-    for p in sorted(pulls, key=lambda p: (p["file"], p["line"])):
-        rows = rows_by_file.setdefault(p["file"], go_rows(p["file"]))
-        start = previous.get(p["file"], 0)
-        in_section = [r for r in rows if start < r[0] < p["line"]]
-        p["section_start"] = start + 1
-        p["go_row"] = in_section[-1] if in_section else None
-        previous[p["file"]] = p["line"]
-    return pulls
+def attach_sections(pulls):
+    """Give each pull its release section and the Golang row in that section."""
+    cache = {}
+    for p in pulls:
+        if p["file"] not in cache:
+            cache[p["file"]] = (release_sections(p["file"]), go_rows(p["file"]))
+        sections, rows = cache[p["file"]]
+        p["section"] = section_at(sections, p["line"])
+        in_section = [r for r in rows if p["section"] and p["section"]["start"] <= r[0] <= p["section"]["end"]]
+        p["go_row"] = in_section[0] if in_section else None
+    return [p for p in pulls if p["section"]]
 
 
 def changed_lines(ref, path):
@@ -155,9 +156,9 @@ def minor(version):
 def compare(stated, actual):
     """Return an error message, or None if the stated versions match the binary."""
     for v in stated:
-        if minor(v) != minor(actual):
-            return f"release notes say Go {v}, but the image is built with Go {actual}"
-        if v.count(".") == 2 and v != actual:
+        if v.count(".") < 2:
+            return f"release notes say Go {v}. Give the patch version: the image is built with Go {actual}"
+        if v != actual:
             return f"release notes say Go {v}, but the image is built with Go {actual}"
     return None
 
@@ -170,12 +171,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     paths = args.files or sorted(glob.glob(DEFAULT_GLOB))
-    pulls = attach_go_rows(find_pulls(paths))
+    pulls = attach_sections(find_pulls(paths))
 
     if args.changed_since:
         changed = {path: changed_lines(args.changed_since, path) for path in paths}
         pulls = [p for p in pulls
-                 if any(p["section_start"] <= n <= p["line"] for n in changed[p["file"]])]
+                 if any(p["section"]["start"] <= n <= p["section"]["end"] for n in changed[p["file"]])]
 
     pulls = [p for p in pulls if p["go_row"] and p["go_row"][1]]
     if not pulls:
@@ -210,9 +211,9 @@ def main(argv=None):
     for e in errors:
         print(f"❌ {e}")
     if errors:
-        print(f"\n❌ Found {len(errors)} Go version problem(s) in {len(pulls)} release section(s).")
+        print(f"\n❌ Found {len(errors)} Go version problem(s) in {len(pulls)} pinned image(s).")
         return 1
-    print(f"\n✅ {len(pulls)} release section(s) checked.")
+    print(f"\n✅ {len(pulls)} pinned image(s) checked.")
     return 0
 
 
