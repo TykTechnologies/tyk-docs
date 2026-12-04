@@ -54,7 +54,12 @@ test('credential metadata in the Dashboard', async ({ page, context }) => {
     const req = reqs.find((r: any) => r.Client === APP_NAME);
     await papi(`/access_requests/${req.ID}/approve`, 'PUT');
 
-    const created = (await gatewayKeyHashes()).filter((k) => !before.includes(k));
+    let created: string[] = [];
+    for (let i = 0; i < 10 && created.length === 0; i++) {
+      if (i === 4) await reloadGateway();
+      await new Promise((r) => setTimeout(r, 1000));
+      created = (await gatewayKeyHashes()).filter((k) => !before.includes(k));
+    }
     if (created.length !== 1) throw new Error(`Expected one new key, got ${JSON.stringify(created)}`);
 
     const dash = await openDashboard(context);

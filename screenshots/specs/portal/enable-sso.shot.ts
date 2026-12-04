@@ -104,10 +104,14 @@ test('SSO profile wizard, raw editor and login URL', async ({ page }) => {
     await page.locator('button.editor-toggle-button', { hasText: /Raw editor/i }).click();
     await page.waitForTimeout(500);
     // Replace the random profile CID inside the code editor so the image is deterministic.
+    await page.waitForSelector('.ace_editor');
     await page.evaluate(() => {
-      const cm = (document.querySelector('.CodeMirror') as any)?.CodeMirror;
-      if (cm) cm.setValue(cm.getValue().replace(/("CID":\s*")[^"]+(")/, '$1' + '3N0FB4qxZSxckxpE3C0NLmut3Eo' + '$2'));
+      const editor = (window as any).ace.edit(document.querySelector('.ace_editor'));
+      const text: string = editor.getValue();
+      if (!/"CID":/.test(text)) throw new Error('CID not found in raw editor');
+      editor.session.setValue(text.replace(/("CID":\s*")[^"]+(")/, '$1' + '3N0FB4qxZSxckxpE3C0NLmut3Eo' + '$2'));
     });
+    await page.waitForTimeout(300);
     await resetScroll();
     await normalize(page);
     await portalShot(page, `${DIR}/raw-editor`);
