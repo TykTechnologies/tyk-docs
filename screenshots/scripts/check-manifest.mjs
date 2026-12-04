@@ -34,6 +34,7 @@ const COVERED = [
   'img/portal/api-owner',
   'img/portal/approve-requests',
   'img/portal/streams-webhooks',
+  'img/portal/getting-started',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
