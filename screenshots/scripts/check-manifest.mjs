@@ -31,6 +31,7 @@ const COVERED = [
   'img/portal/sso',
   'img/portal/custom-credentials',
   'img/portal/rate-limit-keys',
+  'img/portal/api-owner',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
