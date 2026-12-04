@@ -28,6 +28,7 @@ const COVERED = [
   'img/portal/doc-only',
   'img/portal/dcr',
   'img/portal/custom-attributes',
+  'img/portal/sso',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
