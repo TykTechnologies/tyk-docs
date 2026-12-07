@@ -14,7 +14,7 @@ This repository is the source of the official [Tyk documentation](https://tyk.io
 
 ### For AI Assistants and Agents
 
-Install the [Tyk agent skills](https://github.com/TykTechnologies/tyk-skills) in your AI assistant. The skills give it Tyk's current facts, such as which components are open source and which need a license, and let it build a working proof of concept. Use one method for each assistant.
+Install the [Tyk agent skills](https://github.com/TykTechnologies/tyk-skills) in your AI assistant. The skills give it Tyk's current facts.
 
 Claude Code:
 
