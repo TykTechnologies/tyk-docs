@@ -1,0 +1,66 @@
+## Run a Keyed Tyk Gateway in Five Minutes
+
+This recipe runs the open source Tyk Gateway, Redis and a local test upstream service. It loads one API behind an API key, with a limit of 10 requests per minute. You need Docker with Docker Compose, `curl` and `jq`. No license is necessary.
+
+```bash
+git clone https://github.com/TykTechnologies/tyk-install && cd tyk-install/docker/oss
+cp .env.example .env && docker compose up -d     # Tyk Gateway, Redis, httpbin upstream
+curl -s localhost:8080/hello                     # {"status":"pass","version":"5.16.x", ...}
+scripts/keyed-poc.sh                             # runs the steps below in one go
+```
+
+Step by step:
+
+```bash
+SECRET=$(grep ^TYK_GW_SECRET= confs/tyk.env | cut -d= -f2 | cut -d' ' -f1)
+
+curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/httpbin-keyed/get     # 401: no key
+
+KEY=$(curl -s -X POST localhost:8080/tyk/keys -H "x-tyk-authorization: $SECRET" \
+  -H 'Content-Type: application/json' \
+  -d '{"org_id":"default","apply_policies":["httpbin-10rpm"]}' | jq -r .key)
+
+for i in $(seq 1 12); do
+  curl -s -o /dev/null -w '%{http_code} ' -H "Authorization: $KEY" localhost:8080/httpbin-keyed/get
+done; echo                                                                     # 200 x10, then 429 x2
+```
+
+The body of the 429 response is `{"error": "Rate Limit Exceeded"}`.
+
+**The API is a Tyk OAS API definition**, which is the current format. On a Gateway without Tyk Dashboard, each API is a pair of files in `apps/`:
+
+- `<id>-oas.json`: your OpenAPI document with the `x-tyk-api-gateway` extension
+- `<id>.json`: the wrapper that the Gateway generates from it
+
+The Gateway does not load an OpenAPI file on its own. To add your own API, write the document and let the Gateway produce the pair:
+
+```json
+{
+  "openapi": "3.0.3",
+  "info": {"title": "Orders", "version": "1.0.0"},
+  "paths": {},
+  "components": {"securitySchemes": {"apiKey": {"type": "apiKey", "in": "header", "name": "Authorization"}}},
+  "security": [{"apiKey": []}],
+  "x-tyk-api-gateway": {
+    "info": {"id": "orders", "orgId": "default", "name": "Orders", "state": {"active": true}},
+    "upstream": {"url": "http://httpbin:8080"},
+    "server": {
+      "listenPath": {"value": "/orders/", "strip": true},
+      "authentication": {"enabled": true, "securitySchemes": {"apiKey": {"enabled": true}}}
+    }
+  }
+}
+```
+
+```bash
+scripts/add-oas-api.sh orders.oas.json     # writes apps/orders.json and apps/orders-oas.json
+docker compose restart tyk-gateway
+```
+
+**The rate limit is on the key, not in the API definition.** The key above gets its limit from the `httpbin-10rpm` Policy in `policies/policies.json`. The key, the Policy and the API must have the same `org_id` (`default` here).
+
+Next steps:
+
+- Tyk Dashboard, the Tyk Developer Portal and Tyk Operator need a license. [Request a Tyk Self-Managed trial](https://tyk.io/self-managed-trial/) to get one. For the feature comparison, see [Tyk Editions and Feature Availability](/apim).
+- Installs with Helm, OpenShift, bare metal, Hybrid and Tyk MDCB are in [tyk-install](https://github.com/TykTechnologies/tyk-install).
+- With an AI assistant such as Claude Code or Codex, install the Tyk agent skills. See [Use Tyk with AI Assistants](/developer-support/ai-assistants).
