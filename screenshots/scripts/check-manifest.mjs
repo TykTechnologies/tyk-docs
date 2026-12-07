@@ -53,6 +53,7 @@ const COVERED = [
   'img/dashboard/streams',
   'img/dashboard/navigation',
   'img/dashboard/getting-started',
+  'img/ai-studio',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
