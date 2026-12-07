@@ -13,7 +13,27 @@ const root = path.resolve(here, '..', '..');
 const manifest = YAML.parse(fs.readFileSync(path.resolve(here, '..', 'manifest.yaml'), 'utf8'));
 
 // Folders whose images are tracked. Grow this list as pages move to automation.
-const COVERED = ['img/dashboard/users'];
+const COVERED = [
+  'img/dashboard/users',
+  'img/dashboard/middleware',
+  'img/dashboard/classic-api',
+  'img/dashboard/keys',
+  'img/dashboard/policies',
+  'img/dashboard/import',
+  'img/dashboard/user-groups',
+  'img/dashboard/plugins',
+  'img/dashboard/soap-to-rest',
+  'img/dashboard/caching',
+  'img/dashboard/sharding',
+  'img/dashboard/dashboard-analytics',
+  'img/dashboard/webhooks',
+  'img/dashboard/data-graphs',
+  'img/dashboard/opa',
+  'img/dashboard/graphql-api',
+  'img/dashboard/streams',
+  'img/dashboard/navigation',
+  'img/dashboard/getting-started',
+];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
 const errors = [];
