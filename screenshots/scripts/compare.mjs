@@ -32,6 +32,7 @@ const threshold = Number(args.threshold ?? 0);
 const componentFilter = typeof args.component === 'string' ? args.component : null;
 // Per-component product label, version variable and manifest key. Dashboard is the default.
 const COMPONENTS = {
+  'developer-portal': { label: 'Tyk Developer Portal', env: 'TYK_PORTAL_VERSION', key: 'portal_version' },
   'ai-studio': { label: 'Tyk AI Studio', env: 'AI_STUDIO_VERSION', key: 'ai_studio_version' },
 };
 const comp = COMPONENTS[componentFilter] ?? { label: 'Tyk Dashboard', env: 'TYK_PRODUCT_VERSION', key: 'version' };
@@ -72,6 +73,7 @@ const activeComponents = componentFilter
   ? new Set([componentFilter])
   : new Set(results.map((r) => byImage.get(r.image)?.get('component')).filter(Boolean));
 if (!activeComponents.size) activeComponents.add('dashboard');
+
 const missing = entries
   .filter((e) => e.get('source') === 'auto' && activeComponents.has(e.get('component')) && !captured.has(e.get('image')))
   .map((e) => e.get('image'));
