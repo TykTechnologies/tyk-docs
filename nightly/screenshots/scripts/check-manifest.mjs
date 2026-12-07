@@ -15,6 +15,26 @@ const manifest = YAML.parse(fs.readFileSync(path.resolve(here, '..', 'manifest.y
 // Folders whose images are tracked. Grow this list as pages move to automation.
 const COVERED = [
   'img/dashboard/users',
+  'img/portal/menus',
+  'img/portal/email',
+  'img/portal/consumer',
+  'img/portal/pages',
+  'img/portal/reset-password',
+  'img/portal/setup-email',
+  'img/portal/themes',
+  'img/portal/organisations',
+  'img/portal/catalog',
+  'img/portal/webhooks',
+  'img/portal/doc-only',
+  'img/portal/dcr',
+  'img/portal/custom-attributes',
+  'img/portal/sso',
+  'img/portal/custom-credentials',
+  'img/portal/rate-limit-keys',
+  'img/portal/api-owner',
+  'img/portal/approve-requests',
+  'img/portal/streams-webhooks',
+  'img/portal/getting-started',
   'img/dashboard/middleware',
   'img/dashboard/classic-api',
   'img/dashboard/keys',
@@ -33,6 +53,7 @@ const COVERED = [
   'img/dashboard/streams',
   'img/dashboard/navigation',
   'img/dashboard/getting-started',
+  'img/ai-studio',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
