@@ -27,7 +27,7 @@ The above pages can be edited, but they reference snippets which are imported fr
 - `snippets/dashboard-config.mdx`
 - `snippets/pump-config.mdx`
 - `snippets/mdcb-config.mdx`
-- `snippets/env-type-mapping.mdx`
+
 
 ### Tyk OAS API Reference
 
@@ -70,6 +70,13 @@ Apply these rules to all content in this repository.
 - Write "Tyk Gateway API" for the `/tyk/` endpoints of Tyk Gateway. Never write "Gateway API" or "Control API" for them. Use the same pattern for other components, for example "Tyk Dashboard API".
 - Write "Kubernetes Gateway API" for the Kubernetes specification. Never write "Gateway API" alone.
 - Write "upstream services" for the services that Tyk sends requests to.
+
+### OpenAPI and Swagger
+
+- Write "OpenAPI" for the specification in general.
+- Write "OpenAPI 2.0 (Swagger)" the first time you mention Swagger 2.0 specifically.
+- Keep "Swagger" only for literal UI labels, API fields, endpoints and flags, and SmartBear tools. Examples: `doc_type: swagger`, `/api/import/swagger/`, `--import-swagger`, `swagger_custom_url`, Swagger UI and swagger.io.
+- Do not rename URL slugs, image files or the `swagger/` directory. Do not rewrite archived release notes.
 
 ### Language
 
@@ -116,6 +123,10 @@ Apply these rules to all content in this repository.
 ### Version Availability
 
 - Mark a new feature with `<Note>Available from Tyk X.Y.Z</Note>`, or an availability table that lists each component and version.
+
+### Dollar Signs
+
+- Mintlify renders text between two `$` characters as inline LaTeX math. Outside code blocks, put every `$` in backticks, for example `` `$TYK_OPERATOR_VERSION` `` or `` `$10` ``. A bare `$VAR` in prose, a callout, or a table cell can garble the rest of the paragraph.
 
 ### Diagrams
 
