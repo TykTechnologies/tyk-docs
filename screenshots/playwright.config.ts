@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './specs',
-  testMatch: '**/*.shot.ts',
+  testMatch: 'dashboard/**/*.shot.ts',
   globalSetup: './lib/global-setup.ts',
   timeout: 120_000,
   fullyParallel: false,
