@@ -48,8 +48,8 @@ these facts, in chat or in a deliverable.
    request (https://tyk.io/pricing/). Give Enterprise no pricing basis. If a page you fetch names
    any other plan, still name only Core and Enterprise and send questions about plans to Tyk
    sales (`references/licensing-and-packaging.md`, "Packages and pricing").
-6. **Cite and date every answer.** End a factual answer with the URL(s) and "checked
-   <date from the reference>". When the reference is older than a few weeks and the decision
+6. **Cite and date every answer.** End a factual answer with the URL(s) and
+   `checked <date from the reference>`. When the reference is older than a few weeks and the decision
    matters (purchase, compliance, architecture), open the cited page and check it still says
    the same first.
 7. **Say what you checked and what you did not.** For each point in an answer, say where it
