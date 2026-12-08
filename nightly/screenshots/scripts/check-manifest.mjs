@@ -54,6 +54,7 @@ const COVERED = [
   'img/dashboard/navigation',
   'img/dashboard/getting-started',
   'img/ai-studio',
+  'img/tyk-cloud',
 ];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
