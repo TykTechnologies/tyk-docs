@@ -1,5 +1,5 @@
 // Screenshots for transform-traffic/url-rewriting.mdx
-import { test, Page, Locator } from '@playwright/test';
+import { test, expect, Page, Locator } from '@playwright/test';
 import { login, shot } from '../../lib/shot';
 import { scrollToTop } from '../../lib/designer';
 import {
@@ -52,31 +52,33 @@ test('Tyk OAS: URL rewrite advanced triggers', async ({ page }) => {
   await modal.getByText('Location', { exact: true }).first().click();
   await page.locator('ul li:visible').filter({ hasText: /^Header$/ }).first().click();
   const key0 = modal.locator('input[name="triggers.0.rules.0.name"]');
-  await key0.click();
-  await key0.pressSequentially('X-Preview', { delay: 15 });
+  await setValue(key0, 'X-Preview');
   await modal.getByText('Matches', { exact: true }).first().click();
   await page.locator('ul li:visible').filter({ hasText: /^Doesn't match$/ }).last().click();
   const pat0 = modal.locator('input[name="triggers.0.rules.0.pattern"]');
-  await pat0.click();
-  await pat0.pressSequentially('true', { delay: 15 });
+  await setValue(pat0, 'true');
 
-  // Prepend Rule 1 at index 0.
-  await modal.getByRole('button', { name: 'Add Rule' }).click();
+  // Prepend Rule 1 at index 0. On a slow runner, the first click on Add Rule can
+  // do nothing because the form has not registered the typed pattern yet. So
+  // click again until the second row exists, and never add a third row.
+  const secondRule = modal.locator('input[name="triggers.0.rules.1.name"]');
+  await expect(async () => {
+    if ((await secondRule.count()) === 0) await modal.getByRole('button', { name: 'Add Rule' }).click();
+    await expect(secondRule).toHaveCount(1, { timeout: 2000 });
+  }).toPass({ timeout: 20000 });
   await modal.getByText('Location', { exact: true }).first().click();
   await page.locator('ul li:visible').filter({ hasText: /^Query Parameter$/ }).first().click();
   const keyTop = modal.locator('input[name="triggers.0.rules.0.name"]');
-  await keyTop.click();
-  await keyTop.pressSequentially('region', { delay: 15 });
+  await setValue(keyTop, 'region');
   await modal.getByText('Matches', { exact: true }).first().click();
   await page.locator('ul li:visible').filter({ hasText: /^Matches$/ }).last().click();
   const patTop = modal.locator('input[name="triggers.0.rules.0.pattern"]');
-  await patTop.click();
-  await patTop.pressSequentially('\\w+', { delay: 15 });
+  await setValue(patTop, '\\w+');
 
   // Trigger Rewrite to.
-  const rew0 = modal.locator('input[name="triggers.0.rewriteTo"]');
-  await rew0.click();
-  await rew0.pressSequentially(ADV_REWRITE_TO, { delay: 10 });
+  // setValue fills each text field without focus. Typing and then leaving a
+  // field can show a false "is required" error (Dashboard 5.16 bug).
+  await setValue(modal.locator('input[name="triggers.0.rewriteTo"]'), ADV_REWRITE_TO);
 
   await scrollToTop(modal.getByText('Advanced triggers', { exact: true }), 130);
   await shot(page, `${DIR}/tyk-oas-url-rewrite-advanced`, {
