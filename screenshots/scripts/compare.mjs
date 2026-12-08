@@ -34,9 +34,13 @@ const componentFilter = typeof args.component === 'string' ? args.component : nu
 const COMPONENTS = {
   'developer-portal': { label: 'Tyk Developer Portal', env: 'TYK_PORTAL_VERSION', key: 'portal_version' },
   'ai-studio': { label: 'Tyk AI Studio', env: 'AI_STUDIO_VERSION', key: 'ai_studio_version' },
+  // Tyk Cloud has no version number. The manifest records the capture date.
+  'tyk-cloud': { label: 'Tyk Cloud', env: 'TYK_CLOUD_CAPTURED', key: 'cloud_captured' },
 };
 const comp = COMPONENTS[componentFilter] ?? { label: 'Tyk Dashboard', env: 'TYK_PRODUCT_VERSION', key: 'version' };
-const version = process.env[comp.env] ?? process.env.TYK_PRODUCT_VERSION ?? 'local';
+const version =
+  process.env[comp.env] ??
+  (componentFilter === 'tyk-cloud' ? new Date().toISOString().slice(0, 10) : process.env.TYK_PRODUCT_VERSION ?? 'local');
 
 function listPngs(dir) {
   if (!fs.existsSync(dir)) return [];
