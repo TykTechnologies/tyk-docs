@@ -8,7 +8,7 @@ It covers three products. Each product has its own stack, scripts, and version i
 |---|---|---|---|---|
 | Tyk Dashboard | `stack/docker-compose.yml` | `specs/dashboard/` | `npm run capture`, `compare`, `refresh` | `version` |
 | Tyk Developer Portal | `stack/docker-compose.portal.yml` | `specs/portal/` | `npm run capture:portal`, `compare:portal`, `refresh:portal` | `portal_version` |
-| Tyk AI Studio | `stack/docker-compose.ai-studio.yml` | `specs/ai-studio/` | `npm run capture:ai-studio`, `compare:ai-studio`, `refresh:ai-studio` | `ai_studio_version` |
+| Tyk AI Studio (Enterprise) | `stack/docker-compose.ai-studio.yml` | `specs/ai-studio/` | `npm run capture:ai-studio`, `compare:ai-studio`, `refresh:ai-studio` | `ai_studio_version` |
 
 ## How it works
 
@@ -16,7 +16,7 @@ It covers three products. Each product has its own stack, scripts, and version i
 2. `lib/seed.ts` creates an organisation and sample users through the Dashboard Admin API.
 3. `specs/**/*.shot.ts` open the Dashboard, go to each screen, and take one screenshot for each image. The scripts write to `.out/`.
 4. `scripts/compare.mjs` compares `.out/` with `img/`. With `--write`, it copies the images that changed into `img/` and sets `version` in `manifest.yaml`.
-5. `.github/workflows/docs-screenshots.yml` runs every day. `scripts/detect-refresh.sh` finds each product that has a newer minor release than its version in `manifest.yaml`. For the Dashboard, the release is the latest docs version in `branches-config.json` on the `production` branch. For the Developer Portal and AI Studio, it is the latest stable `tykio/portal` and `tykio/tyk-ai-studio` image on Docker Hub. For each product found, the workflow starts the latest patch release, runs these steps, and opens one PR for that product (branch `chore/refresh-docs-screenshots-<product>`). Patch releases do not start a refresh. To take screenshots by hand, start the workflow from the **Actions** tab and select a product.
+5. `.github/workflows/docs-screenshots.yml` runs every day. `scripts/detect-refresh.sh` finds each product that has a newer minor release than its version in `manifest.yaml`. For the Dashboard, the release is the latest docs version in `branches-config.json` on the `production` branch. For the Developer Portal and AI Studio, it is the latest stable `tykio/portal` and `tykio/tyk-ai-studio-ent` image on Docker Hub. For each product found, the workflow starts the latest patch release, runs these steps, and opens one PR for that product (branch `chore/refresh-docs-screenshots-<product>`). Patch releases do not start a refresh. To take screenshots by hand, start the workflow from the **Actions** tab and select a product.
 
 The captures are deterministic: two runs on the same version give the same pixels. So any difference that `compare.mjs` reports is a real UI change.
 
@@ -102,5 +102,6 @@ The `check-manifest` job fails a PR that adds an image to a covered folder witho
 | Secret | Use |
 |---|---|
 | `DOCS_SCREENSHOTS_DASH_LICENSE` | Dashboard licence for the Dashboard and Developer Portal stacks |
-| `DOCS_SCREENSHOTS_PORTAL_LICENSE` | Developer Portal licence for the Developer Portal stack. AI Studio Community Edition needs no licence. |
+| `DOCS_SCREENSHOTS_PORTAL_LICENSE` | Developer Portal licence for the Developer Portal stack |
+| `DOCS_SCREENSHOTS_AI_STUDIO_LICENSE` | AI Studio Enterprise licence for the AI Studio stack |
 | `PROBE_APP_ID`, `PROBE_APP_PRIVATE_KEY` | GitHub App that opens the PR. Other tyk-docs workflows use the same app. |
