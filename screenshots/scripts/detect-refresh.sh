@@ -6,7 +6,7 @@
 # in screenshots/manifest.yaml. Patch releases do not trigger a refresh.
 #   dashboard         latest docs version in branches-config.json (production)
 #   developer-portal  latest stable tykio/portal tag on Docker Hub
-#   ai-studio         latest stable tykio/tyk-ai-studio tag on Docker Hub
+#   ai-studio         latest stable tykio/tyk-ai-studio-ent tag on Docker Hub
 #
 # Environment:
 #   LATEST_DOCS      latest docs version, for example 5.16 (required)
@@ -67,8 +67,8 @@ fi
 
 if wanted ai-studio; then
   current=$(manifest_key ai_studio_version)
-  latest="${AI_STUDIO_VERSION:-$(latest_tag tyk-ai-studio)}"
-  [ -n "$latest" ] || { echo "::error::No tykio/tyk-ai-studio tag found on Docker Hub." >&2; exit 1; }
+  latest="${AI_STUDIO_VERSION:-$(latest_tag tyk-ai-studio-ent)}"
+  [ -n "$latest" ] || { echo "::error::No tykio/tyk-ai-studio-ent tag found on Docker Hub." >&2; exit 1; }
   if [ "$(due "$current" "$(minor "$latest")")" = true ]; then
     items+=("{\"component\":\"ai-studio\",\"version\":\"$latest\",\"dashboard\":\"\",\"gateway\":\"\"}")
   fi

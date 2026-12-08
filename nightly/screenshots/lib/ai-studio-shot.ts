@@ -52,7 +52,14 @@ export async function stabiliseStudio(page: Page) {
   await page.addStyleTag({ content: STABLE_CSS });
   await page.evaluate(() => document.fonts.ready);
   await page.mouse.move(0, 0);
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  // Some pages (the login page) focus a field after they load, which can be after a
+  // single blur. Remove focus for 500 ms so the field never shows a focus border.
+  await page.evaluate(async () => {
+    for (let i = 0; i < 10; i++) {
+      (document.activeElement as HTMLElement | null)?.blur();
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  });
 }
 
 export async function studioShot(page: Page, name: string, opts: { highlight?: Locator; inset?: boolean } = {}) {
