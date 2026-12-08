@@ -83,8 +83,14 @@ const missing = entries
   .map((e) => e.get('image'));
 
 if (args.write) {
-  manifest.set(comp.key, version);
-  fs.writeFileSync(manifestPath, manifest.toString());
+  // Change only the version line. Writing the parsed document back would
+  // reformat the whole file and show a diff even when nothing changed.
+  const text = fs.readFileSync(manifestPath, 'utf8');
+  const line = new RegExp(`^${comp.key}:.*$`, 'm');
+  const updated = line.test(text)
+    ? text.replace(line, `${comp.key}: ${version}`)
+    : text.replace(/^images:/m, `${comp.key}: ${version}\nimages:`);
+  if (updated !== text) fs.writeFileSync(manifestPath, updated);
 }
 
 const lines = [];
