@@ -64,6 +64,22 @@ To use a kyt environment instead, set `TYK_DASHBOARD_URL=https://localhost:3000`
 7. Run the scripts two times. The second `npm run compare` must report 0 changes. If it does not, find the value that changes between runs and make it fixed.
 8. Update the page to use the new images. Do not delete the old images from `img/`. Older docs versions still link to them.
 
+## Tyk Cloud
+
+The Tyk Cloud images (`img/tyk-cloud/`) come from the live console at `dashboard.cloud.tyk.io`. CI has no Tyk Cloud credentials, so refresh these images by hand.
+
+- The specs never change anything. A route aborts every POST, PUT, PATCH and DELETE request, except the login request, and logs each one.
+- The console UI is live, but every GET to the console API gets a response from `fixtures/tyk-cloud.json`. The fixtures hold only placeholder data ("Acme Org", "Priya Shah", `example.com` hosts, fixed IDs and dates). So the images show no real account data, and two runs give the same pixels.
+- Playwright traces, videos and failure screenshots are off, because they could record the password.
+
+```bash
+TYK_CLOUD_EMAIL=<email> TYK_CLOUD_PASSWORD=<password> npm run capture:cloud
+npm run compare:cloud
+npm run compare:cloud -- --write   # sets cloud_captured in manifest.yaml to today
+```
+
+If a screen needs data that the fixtures do not have, run the capture with `TYK_CLOUD_RECORD=1`. Then the specs read the live API, `lib/cloud-sanitize.ts` replaces the real values, and the result goes into the fixtures. The run fails if a real value is left. Check the new fixtures and images before you commit them.
+
 ## Manifest
 
 `manifest.yaml` has one version for each product: `version` (Dashboard), `portal_version`, and `ai_studio_version`. Each is the image tag that the product's `auto` images were captured from. It also records each image:
