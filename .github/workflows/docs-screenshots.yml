@@ -1,0 +1,169 @@
+name: Refresh docs screenshots
+
+# Runs every day. For each product, when a newer minor version is released than
+# the one in screenshots/manifest.yaml, starts that release, takes its
+# screenshots, and opens one PR per product with the changed images:
+#   Dashboard         latest docs version in branches-config.json (production)
+#   Developer Portal  latest stable tykio/portal image
+#   AI Studio         latest stable tykio/tyk-ai-studio-ent image (Enterprise)
+# See screenshots/README.md and screenshots/scripts/detect-refresh.sh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: Product to take screenshots of. A manual run always takes the screenshots.
+        type: choice
+        options: [all, dashboard, developer-portal, ai-studio]
+        default: all
+      tyk_version:
+        description: Dashboard image tag, for example v5.16.1. Empty means the latest patch of the latest docs version.
+        required: false
+      portal_version:
+        description: Developer Portal image tag, for example v1.20.1. Empty means the latest release.
+        required: false
+      ai_studio_version:
+        description: AI Studio image tag, for example v2.3.1. Empty means the latest release.
+        required: false
+  schedule:
+    - cron: '0 3 * * *'
+  # Check the manifest on PRs that change screenshots.
+  pull_request:
+    paths:
+      - 'img/**'
+      - 'screenshots/**'
+
+concurrency:
+  group: docs-screenshots-${{ github.event_name == 'pull_request' && github.ref || 'refresh' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check-manifest:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Check screenshot manifest
+        working-directory: screenshots
+        run: |
+          npm ci
+          npm run check-manifest
+
+  detect:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      products: ${{ steps.detect.outputs.products }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Find products with a newer release
+        id: detect
+        env:
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          COMPONENT: ${{ inputs.component || 'all' }}
+          TYK_VERSION: ${{ inputs.tyk_version }}
+          PORTAL_VERSION: ${{ inputs.portal_version }}
+          AI_STUDIO_VERSION: ${{ inputs.ai_studio_version }}
+        run: |
+          git fetch --depth=1 origin production
+          LATEST_DOCS=$(git show FETCH_HEAD:branches-config.json | jq -r '.versions[] | select(.isLatest) | .targetFolder')
+          export LATEST_DOCS
+          PRODUCTS=$(screenshots/scripts/detect-refresh.sh)
+          echo "Products to refresh: $PRODUCTS"
+          echo "products=$PRODUCTS" >> "$GITHUB_OUTPUT"
+
+  refresh:
+    needs: detect
+    if: needs.detect.outputs.products != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.detect.outputs.products) }}
+    name: refresh (${{ matrix.component }})
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Start the stack
+        env:
+          COMPONENT: ${{ matrix.component }}
+          TYK_DASHBOARD_VERSION: ${{ matrix.dashboard }}
+          TYK_GATEWAY_VERSION: ${{ matrix.gateway }}
+          TYK_PORTAL_VERSION: ${{ matrix.version }}
+          TYK_AI_STUDIO_VERSION: ${{ matrix.version }}
+          DASH_LICENSE: ${{ secrets.DOCS_SCREENSHOTS_DASH_LICENSE }}
+          PORTAL_LICENSE: ${{ secrets.DOCS_SCREENSHOTS_PORTAL_LICENSE }}
+          AI_STUDIO_LICENSE: ${{ secrets.DOCS_SCREENSHOTS_AI_STUDIO_LICENSE }}
+        run: |
+          case "$COMPONENT" in
+            dashboard)        COMPOSE=screenshots/stack/docker-compose.yml;           SERVICE=dashboard ;;
+            developer-portal) COMPOSE=screenshots/stack/docker-compose.portal.yml;    SERVICE=portal ;;
+            ai-studio)        COMPOSE=screenshots/stack/docker-compose.ai-studio.yml; SERVICE=tyk-ai-studio ;;
+          esac
+          docker compose -f "$COMPOSE" up -d
+          ready() {
+            case "$COMPONENT" in
+              dashboard)        curl -sf http://localhost:3100/hello ;;
+              developer-portal) curl -sf http://localhost:3100/hello && curl -sf -o /dev/null http://localhost:3101/ ;;
+              ai-studio)        curl -sf -o /dev/null http://localhost:3200/ ;;
+            esac
+          }
+          for _ in $(seq 1 60); do ready && exit 0; sleep 3; done
+          docker compose -f "$COMPOSE" logs "$SERVICE"
+          exit 1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - name: Take screenshots
+        working-directory: screenshots
+        env:
+          COMPONENT: ${{ matrix.component }}
+          TYK_PRODUCT_VERSION: ${{ matrix.dashboard }}
+          TYK_PORTAL_VERSION: ${{ matrix.version }}
+          AI_STUDIO_VERSION: ${{ matrix.version }}
+        run: |
+          case "$COMPONENT" in
+            dashboard)        SUFFIX= ;;
+            developer-portal) SUFFIX=:portal ;;
+            ai-studio)        SUFFIX=:ai-studio ;;
+          esac
+          npm ci
+          npm run "capture$SUFFIX"
+          npm run "compare$SUFFIX" -- --write --summary="$RUNNER_TEMP/summary.md"
+
+      - name: Upload Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces-${{ matrix.component }}
+          path: screenshots/test-results/
+          retention-days: 7
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.PROBE_APP_ID }}
+          private-key: ${{ secrets.PROBE_APP_PRIVATE_KEY }}
+          owner: TykTechnologies
+          repositories: tyk-docs
+
+      - name: Create or update PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          COMPONENT: ${{ matrix.component }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          case "$COMPONENT" in
+            dashboard)        LABEL="Tyk Dashboard" ;;
+            developer-portal) LABEL="Tyk Developer Portal" ;;
+            ai-studio)        LABEL="Tyk AI Studio" ;;
+          esac
+          screenshots/scripts/open-refresh-pr.sh "$COMPONENT" "$LABEL" "$VERSION" "$RUNNER_TEMP/summary.md"
