@@ -37,7 +37,6 @@ Each release note lists the Docker images for the release in the **Downloads** s
 
 The Golang row in the **3rd Party Dependencies & Tools** table gives the full Go version that the release is built with, for example `1.26.11`. The **Compatible Versions** column keeps the minor version, for example `1.26`.
 
-- Do not take the version from `go.mod`. It gives only the minimum Go version. The build image can use a later patch.
 - Get the version from the published image after the release. Extract the binary and run `go version` on it:
 
   ```bash
