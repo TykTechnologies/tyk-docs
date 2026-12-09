@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // PR check: every image in a covered folder must have a manifest entry, and
-// every manifest entry must point to an image that exists.
+// every manifest entry must point to an image that exists. With --base, every
+// image that the branch adds under img/, in any folder, must have an entry too.
 //
-//   node scripts/check-manifest.mjs
+//   node scripts/check-manifest.mjs [--base origin/main]
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -77,6 +79,21 @@ for (const dir of COVERED) {
   for (const f of fs.readdirSync(abs, { recursive: true })) {
     const rel = `${dir}/${f.split(path.sep).join('/')}`;
     if (/\.(png|jpe?g|gif|webp)$/i.test(rel) && !listed.has(rel)) errors.push(`${rel}: not in screenshots/manifest.yaml`);
+  }
+}
+
+const baseIdx = process.argv.indexOf('--base');
+if (baseIdx !== -1) {
+  const base = process.argv[baseIdx + 1];
+  if (!base) {
+    errors.push('--base needs a git ref, for example origin/main');
+  } else {
+    const added = execFileSync('git', ['diff', '--name-only', '--diff-filter=A', `${base}...HEAD`, '--', 'img'], { cwd: root, encoding: 'utf8' })
+      .split('\n')
+      .filter((f) => /\.(png|jpe?g|gif|webp)$/i.test(f));
+    for (const rel of added) {
+      if (!listed.has(rel) && !errors.includes(`${rel}: not in screenshots/manifest.yaml`)) errors.push(`${rel}: added by this branch but not in screenshots/manifest.yaml`);
+    }
   }
 }
 

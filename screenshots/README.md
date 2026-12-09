@@ -95,7 +95,7 @@ If a screen needs data that the fixtures do not have, run the capture with `TYK_
 
 The workflow takes only `auto` images. List `manual` and `diagram` images too, so that the manifest shows every image in a covered folder.
 
-The `check-manifest` job fails a PR that adds an image to a covered folder without a manifest entry.
+The `check-manifest` job fails a PR that adds an image without a manifest entry, in any folder under `img/`. It also fails when an image in a covered folder has no entry. Images that were in `img/` before this check are not checked, unless their folder is covered.
 
 ## Secrets for CI
 
