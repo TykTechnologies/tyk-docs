@@ -2,7 +2,8 @@
 """Check the pinned `docker pull image:tag@sha256:...` commands in release notes.
 
 Offline: each digest must belong to one image:tag only. A digest shared by two
-tags is almost always a copy-paste from an earlier release.
+tags is almost always a copy-paste from an earlier release. Release sections
+dated on or after PIN_REQUIRED_FROM must not pull a tykio image by tag only.
 
 With --verify-registry: each digest must equal the multi-arch image index digest
 that Docker Hub serves for the tag today.
@@ -13,15 +14,69 @@ import glob
 import re
 import sys
 from collections import defaultdict
+from datetime import date, datetime
 
 PULL_RE = re.compile(r"docker pull\s+([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9._-]+)@sha256:([0-9a-fA-F]+)")
+UNPINNED_RE = re.compile(r"docker pull\s+(tykio/[a-z0-9._/-]+):([A-Za-z0-9._-]+)(?![A-Za-z0-9._@-])")
+SECTION_RE = re.compile(r"^#{2,3}\s.*?\b(\d+\.\d+\.\d+)\b.*Release Notes")
+HEADING_RE = re.compile(r"^#{1,3}\s")
+RELEASE_DATE_RE = re.compile(r"^#+\s*Release Date\s+(\d{1,2} [A-Za-z]+ \d{4})")
 DEFAULT_GLOB = "developer-support/release-notes/*.mdx"
+# Release notes must pin images by digest from this date (tyk-docs#3814, #3815).
+PIN_REQUIRED_FROM = date(2026, 11, 6)
 MANIFEST_ACCEPT = ", ".join([
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.list.v2+json",
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json",
 ])
+
+
+def release_sections(path):
+    """Return the release sections of a file: from an X.Y.Z release heading to the next heading of level 1-3."""
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    sections, current = [], None
+    for lineno, line in enumerate(lines, 1):
+        if HEADING_RE.match(line):
+            if current:
+                current["end"] = lineno - 1
+                sections.append(current)
+                current = None
+            m = SECTION_RE.match(line)
+            if m:
+                current = {"file": path, "start": lineno, "end": len(lines), "version": m.group(1), "date": None}
+        elif current and current["date"] is None:
+            m = RELEASE_DATE_RE.match(line)
+            if m:
+                try:
+                    current["date"] = datetime.strptime(m.group(1), "%d %B %Y").date()
+                except ValueError:
+                    pass
+    if current:
+        sections.append(current)
+    return sections
+
+
+def section_at(sections, lineno):
+    for section in sections:
+        if section["start"] <= lineno <= section["end"]:
+            return section
+    return None
+
+
+def check_unpinned(paths):
+    errors = []
+    for path in paths:
+        sections = release_sections(path)
+        with open(path, encoding="utf-8") as f:
+            for lineno, line in enumerate(f, 1):
+                for m in UNPINNED_RE.finditer(line):
+                    section = section_at(sections, lineno)
+                    if section and section["date"] and section["date"] >= PIN_REQUIRED_FROM:
+                        errors.append(f"{path}:{lineno}: {m.group(1)}:{m.group(2)} is pulled by tag only. "
+                                      f"Add the digest: {m.group(1)}:{m.group(2)}@sha256:<digest>")
+    return errors
 
 
 def find_pulls(paths):
@@ -104,7 +159,7 @@ def main(argv=None):
 
     paths = args.files or sorted(glob.glob(DEFAULT_GLOB))
     pulls = find_pulls(paths)
-    errors = check_format(pulls) + check_duplicates(pulls)
+    errors = check_format(pulls) + check_duplicates(pulls) + check_unpinned(paths)
     warnings = []
     if args.verify_registry:
         import requests

@@ -9,12 +9,25 @@ The rules are split into three areas. Read all of them before making non-trivial
 [`claude/writing-style-and-conventions.md`](claude/writing-style-and-conventions.md) covers:
 
 - Auto-generated files you must not edit directly
-- Writing style rules (product names, language, lists, headings, API definition types, structure, diagrams)
+- Writing style rules (product names, language, lists, headings, API definition types, structure, dollar signs, diagrams)
 - The STE100 Simplified Technical English style check
 
 ## Release Notes
 
 [`claude/release-notes.md`](claude/release-notes.md) covers the conventions for release notes, such as the Docker image digests in the **Downloads** section. Read it before you add or update a release note.
+
+## Images and Screenshots
+
+- Do not delete or rename files in `img/`. Older docs versions link to `/img/...` on this branch. Add a new file instead.
+- Playwright scripts in [`screenshots/`](screenshots/README.md) make the product screenshots for the Dashboard, Developer Portal, AI Studio, and Tyk Cloud. [`screenshots/manifest.yaml`](screenshots/manifest.yaml) lists each image.
+- Do not edit an image that has `source: auto` in the manifest. Change its script. The next refresh replaces manual edits.
+- Each image in a folder that the manifest check covers must have a manifest entry. Use `source: manual` for third-party screens and `source: diagram` for diagrams.
+- Commit only images that `npm run capture` (or `capture:<product>`) makes. These commands run in the Playwright container, so fonts render the same everywhere.
+- Show the full screen (header and sidebar) and highlight the element that the step refers to. Use only sample data (`example.com`). Do not show real names, IDs, keys, or credentials.
+- Add one image for each screen that the reader must find or complete. Do not add an image for a step that the text already names, such as one button or menu item.
+- Write alt text that describes what the image shows.
+- Do not use transparent backgrounds. Diagrams must have a white background.
+- Do not backport a screenshot refresh for a newer product version to older release branches.
 
 ## Information Architecture Policy
 

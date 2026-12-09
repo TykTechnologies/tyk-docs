@@ -4,6 +4,15 @@ Rules for writing and updating the release notes in `developer-support/release-n
 
 In a Helm Charts release note, the LTS version that the chart installs must match the Gateway and Dashboard image tags in tyk-charts `components/*/values.yaml` at release time, because security patches can bump them after the draft.
 
+## Release Notes vs Topic Pages
+
+A release note tells the user what changed. The topic page tells the user how to use it.
+
+- For each change, write what changed, why it matters to the user, and the config field and default. Then link to the topic page.
+- Do not put step-by-step procedures, long configuration examples or concept explanations in a release note. Put them in the topic page.
+- A short before/after example is permitted for a breaking change.
+- If no topic page exists for the feature, write one. Do not use the release note as a substitute.
+
 ## Docker Image Digests
 
 Each release note lists the Docker images for the release in the **Downloads** section. The pull command for each image must use the tag and the SHA256 digest. Do not add a pull command that uses only the tag. A digest identifies an immutable image. A tag can move.
@@ -23,6 +32,20 @@ Each release note lists the Docker images for the release in the **Downloads** s
 
 - Get the digest from the published image after the release. Do not copy it from a ticket, a draft or a CI log.
 - Use the same format in every component release note.
+
+## Go Version
+
+The Golang row in the **3rd Party Dependencies & Tools** table gives the full Go version that the release is built with, for example `1.26.11`. The **Compatible Versions** column keeps the minor version, for example `1.26`.
+
+- Get the version from the published image after the release. Extract the binary and run `go version` on it:
+
+  ```bash
+  id=$(docker create tykio/tyk-gateway:<tag>)
+  docker cp "$id:/opt/tyk-gateway/tyk" ./tyk && docker rm "$id"
+  go version ./tyk
+  ```
+
+- If the images are not published yet, write the minor version (`1.26`). Add the patch version when the images are published.
 
 
 ## Backports to LTS Release Branches
