@@ -1,0 +1,138 @@
+name: Sync Agent Skills
+
+# PRs that touch .mintlify/skills: check that every skill compiles as MDX, because Mintlify
+# drops a skill from /.well-known/skills/index.json when it does not.
+# Daily, on demand, or on a tyk-skills-updated dispatch: copy upstream SKILL.md for each
+# mirrored skill and open (or update) one PR against main.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.mintlify/skills/**'
+      - '.github/scripts/sync-agent-skills.py'
+      - '.github/scripts/check-skill-mdx.mjs'
+      - '.github/workflows/sync-agent-skills.yml'
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+  repository_dispatch:
+    types: [tyk-skills-updated]
+
+permissions:
+  contents: read
+
+env:
+  MDX_VERSION: '3.1.0'
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Check that each skill compiles as MDX
+        run: |
+          mdx="$RUNNER_TEMP/mdx"
+          mkdir -p "$mdx" && cp .github/scripts/check-skill-mdx.mjs "$mdx/"
+          npm install --prefix "$mdx" --no-save --silent "@mdx-js/mdx@$MDX_VERSION"
+          node "$mdx/check-skill-mdx.mjs" "$PWD"/.mintlify/skills/*/SKILL.md
+
+  sync:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.PROBE_APP_ID }}
+          private-key: ${{ secrets.PROBE_APP_PRIVATE_KEY }}
+          owner: TykTechnologies
+          repositories: tyk-docs
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Copy skills from tyk-skills
+        id: sync
+        run: |
+          git clone --quiet --filter=blob:none https://github.com/TykTechnologies/tyk-skills.git "$RUNNER_TEMP/tyk-skills"
+          echo "upstream=$(git -C "$RUNNER_TEMP/tyk-skills" rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          python .github/scripts/sync-agent-skills.py "$RUNNER_TEMP/tyk-skills" | tee "$RUNNER_TEMP/sync.txt"
+
+      - name: Check that each skill compiles as MDX
+        id: mdx
+        run: |
+          mdx="$RUNNER_TEMP/mdx"
+          mkdir -p "$mdx" && cp .github/scripts/check-skill-mdx.mjs "$mdx/"
+          npm install --prefix "$mdx" --no-save --silent "@mdx-js/mdx@$MDX_VERSION"
+          if node "$mdx/check-skill-mdx.mjs" "$PWD"/.mintlify/skills/*/SKILL.md | tee "$RUNNER_TEMP/mdx.txt"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update the sync PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          UPSTREAM: ${{ steps.sync.outputs.upstream }}
+          MDX_OK: ${{ steps.mdx.outputs.ok }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          if git diff --quiet -- .mintlify/skills; then
+            echo "Skills are up to date with tyk-skills $UPSTREAM."
+            exit 0
+          fi
+
+          branch="auto/sync-agent-skills"
+          git checkout -q -b "$branch"
+          git add .mintlify/skills
+          git commit -q -m "Sync agent skills from tyk-skills ($UPSTREAM)"
+          git push --force origin "HEAD:refs/heads/$branch"
+
+          {
+            echo "Copies \`SKILL.md\` from [tyk-skills](https://github.com/TykTechnologies/tyk-skills) (\`main\` at \`$UPSTREAM\`) into \`.mintlify/skills/\`. Opened by the [agent skills sync]($RUN_URL)."
+            echo
+            if [ "$MDX_OK" != "true" ]; then
+              echo "> [!WARNING]"
+              echo "> A skill does not compile as MDX. Mintlify will leave it out of the skills index. Fix it in tyk-skills first, then rerun this workflow. Do not merge this PR as it is."
+              echo
+            fi
+            echo '```'
+            cat "$RUNNER_TEMP/sync.txt"
+            echo
+            cat "$RUNNER_TEMP/mdx.txt"
+            echo '```'
+            echo
+            echo "To reach the live site, port this PR to the latest release branch after merging."
+          } > "$RUNNER_TEMP/body.md"
+
+          title="Sync agent skills from tyk-skills ($UPSTREAM)"
+          existing=$(gh pr list --repo "$REPO" --head "$branch" --base main --state open --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/$REPO/pulls/$existing" -f "title=$title" -F "body=@$RUNNER_TEMP/body.md" --silent
+            echo "Updated PR #$existing"
+            pr="$existing"
+          else
+            pr=$(gh pr create --repo "$REPO" --base main --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md")
+            echo "Opened $pr"
+          fi
+
+          if [ "$MDX_OK" != "true" ]; then
+            gh pr ready "$pr" --repo "$REPO" --undo || true
+            echo "::error::A synced skill does not compile as MDX. See the PR body."
+            exit 1
+          fi
