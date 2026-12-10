@@ -1,0 +1,126 @@
+---
+title: "WATCH_NAMESPACE Reference"
+description: "Syntax of the Tyk Operator WATCH_NAMESPACE setting, how Tyk Operator reads it at startup, the permissions that it needs, and its errors and log messages."
+keywords: "Tyk Operator, WATCH_NAMESPACE, namespaces, glob, regular expression, exclusion, RBAC, errors"
+type: reference
+sidebarTitle: "WATCH_NAMESPACE Reference"
+---
+
+<Note>
+Glob patterns, regular expressions and exclusions are available from Tyk Operator v1.7.0. Earlier versions accept only a list of names.
+</Note>
+
+`WATCH_NAMESPACE` sets the namespaces where Tyk Operator processes custom resources. It is set in the `tyk-operator-conf` Secret or as an environment variable. When it is empty or not set, Tyk Operator watches all namespaces.
+
+## Syntax
+
+The value is a comma-separated list of entries. Spaces around entries are ignored.
+
+| Entry              | Form                                                                  | Example                   | Matches                                                                                     |
+| :----------------- | :-------------------------------------------------------------------- | :------------------------ | :------------------------------------------------------------------------------------------ |
+| Name               | A namespace name                                                      | `team-a`                  | The namespace with this name                                                                |
+| Glob pattern       | Contains `*`, `?` or `[`                                              | `op-*`, `op-?`, `op-[ab]` | `*` matches any characters, `?` one character, `[ab]` one of the listed characters, and `[a-z]` one character in the range |
+| Regular expression | Starts with `regex:`                                                  | `regex:op-[a-z]+`         | The names that match the [Go regular expression](https://pkg.go.dev/regexp/syntax)          |
+| Exclusion          | Starts with `!`, followed by a name, a glob pattern or a regular expression | `!op-sandbox-*`     | Removes the namespaces that match                                                           |
+
+Rules:
+
+- Glob patterns and regular expressions match the whole name. `op-*` and `regex:op-.*` do not match `dev-op-a`.
+- A regular expression cannot contain a comma, because the comma separates entries. For example, write `[0-9][0-9]?` instead of `[0-9]{1,2}`.
+- Tyk Operator watches a namespace that matches at least one entry without `!` and no entry with `!`. The order of the entries has no effect. An exclusion also removes a namespace that the value names.
+- A value with only exclusions is not valid.
+- In a value with only names, an empty entry, as in `team-a,`, means all namespaces. In a value with a pattern or an exclusion, empty entries are ignored.
+
+## Examples
+
+| Value                             | Tyk Operator watches                                                                                         |
+| :-------------------------------- | :----------------------------------------------------------------------------------------------------------- |
+| Empty or not set                  | All namespaces, including the namespaces created later                                                       |
+| `team-a,team-b`                   | `team-a` and `team-b`                                                                                        |
+| `op-*`                            | The namespaces whose names start with `op-`                                                                  |
+| `op-*,!op-sandbox-*`              | The `op-` namespaces, except the namespaces whose names start with `op-sandbox-`                             |
+| `team-a,op-*,regex:fed-[a-z]+`    | `team-a`, the `op-` namespaces, and `fed-` followed by lowercase letters, such as `fed-cards`                |
+| `op-*,!op-sandbox-*,op-sandbox-1` | The `op-` namespaces, except the `op-sandbox-` namespaces. The exclusion also removes `op-sandbox-1`.        |
+| `*`                               | The namespaces that exist at startup. Each kind of resource gets a watch in each namespace, which uses more memory than an empty value. |
+| `op-*,!op-*`                      | No namespace. Tyk Operator stops at startup with an error.                                                   |
+
+## Startup Behavior
+
+Tyk Operator reads `WATCH_NAMESPACE` only when it starts. A changed value, or a new namespace that a pattern matches, takes effect at the next restart.
+
+At startup, Tyk Operator:
+
+1. Lists the namespaces of the cluster, if the value has a glob pattern or a regular expression, and selects the namespaces that match. It also selects the namespaces that the value names.
+2. Checks its permissions in each selected namespace, as listed in [Permissions](#permissions). It skips a namespace where a permission is missing. If Kubernetes cannot answer the check, for example on a cluster with a webhook authorizer, it watches the namespace.
+3. Logs the namespaces that it watches, in the `Watching namespaces` line.
+
+Tyk Operator stops with an error, and watches no namespace, when:
+
+- The value is not valid.
+- The value selects no namespace.
+- The value has a pattern, and Tyk Operator cannot list namespaces.
+- A permission is missing in every selected namespace.
+- The permission checks take longer than one minute.
+
+[Errors at Startup](#errors-at-startup) lists the messages. With the rolling update of the Helm chart, the previous pod continues to run when the new pod stops.
+
+## Permissions
+
+| Permission                                                                                        | Scope                  | Needed when                                                |
+| :------------------------------------------------------------------------------------------------ | :--------------------- | :--------------------------------------------------------- |
+| `get` and `list` on `namespaces`                                                                  | Cluster                | The value has a glob pattern or a regular expression       |
+| `list` and `watch` on the Tyk Operator custom resources, `secrets`, `configmaps` and `ingresses`   | Each watched namespace | Always                                                     |
+| `list` and `watch` on `services`, `endpointslices`, `gateways`, `httproutes` and `referencegrants` | Each watched namespace | Kubernetes Gateway API support is enabled                  |
+| `list` and `watch` on `namespaces` and `gatewayclasses`                                           | Cluster                | Kubernetes Gateway API support is enabled                  |
+
+The startup check covers the permissions in each watched namespace. The check itself needs no permission, because every Kubernetes account can ask what it is allowed to do. To process its resources, Tyk Operator also needs other permissions, such as `update` on its custom resources, which the check does not cover. The Helm chart gives all these permissions in all namespaces.
+
+## Errors at Startup
+
+Tyk Operator logs `unable to resolve WATCH_NAMESPACE` with one of these errors and exits. The pod restarts and goes into `CrashLoopBackOff`.
+
+| Error starts with                                                                   | Cause                                                                                                | Action                                                                  |
+| :---------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------- |
+| `WATCH_NAMESPACE entry "<entry>" is not a valid glob`                               | A glob pattern is not valid, for example `op-[`                                                      | Correct the pattern.                                                    |
+| `WATCH_NAMESPACE entry "<entry>" is not a valid regex`                              | A regular expression is not valid                                                                    | Correct the expression.                                                 |
+| `WATCH_NAMESPACE entry "<entry>" is not a valid namespace name`                     | An exclusion names a namespace that cannot exist. If the error also says that a regex cannot contain a comma, a comma cut a regular expression in two. | Correct the name, or remove the comma from the expression.              |
+| `WATCH_NAMESPACE entry "<entry>" is empty after "!"`                                | An entry is only `!`                                                                                 | Remove the entry, or add a name after `!`.                              |
+| `WATCH_NAMESPACE entry "<entry>" has no expression`                                 | An entry is only `regex:`                                                                            | Add the expression.                                                     |
+| `WATCH_NAMESPACE "<value>" only excludes namespaces`                                | The value has only exclusions                                                                        | Add the namespaces to watch, for example `team-*,!team-test`.           |
+| `WATCH_NAMESPACE "<value>" excludes every namespace it names`                       | The value has no pattern, and its exclusions remove all its names                                    | Correct the names or the exclusions.                                    |
+| `WATCH_NAMESPACE "<value>" matches no namespace`                                    | No namespace matches, or the exclusions remove all the namespaces that match                         | Correct the value, or create a matching namespace before you restart.   |
+| `WATCH_NAMESPACE "<value>" has a pattern, so the operator lists namespaces`         | Tyk Operator does not have permission to list namespaces                                             | Give it cluster-wide `get` and `list` on `namespaces`.                  |
+| `list namespaces for WATCH_NAMESPACE "<value>"`                                     | Tyk Operator could not list namespaces, for example because the Kubernetes API server did not answer | Make sure that the Kubernetes API server is available.                  |
+| `WATCH_NAMESPACE "<value>": the operator lacks permissions in every namespace it selects` | A permission is missing in every selected namespace                                            | Read the `Not watching a namespace` lines before the error, and give the missing permissions. |
+| `WATCH_NAMESPACE "<value>": start-up ran out of time`                               | The permission checks took longer than one minute                                                    | Make sure that the Kubernetes API server answers quickly.               |
+
+With the default liveness probe of the Helm chart, Kubernetes can restart a pod whose checks are slow before Tyk Operator logs the last error.
+
+## Log Messages
+
+Tyk Operator can log these messages at startup and continue.
+
+| Message starts with                                                             | Level | Meaning                                                                                                                                         |
+| :------------------------------------------------------------------------------ | :---- | :---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Watching namespaces`                                                           | info  | The namespaces that Tyk Operator watches, with their count                                                                                       |
+| `Not watching a namespace that WATCH_NAMESPACE selects`                         | error | A permission is missing in the namespace, and the `missing` field lists it. Give the permission and restart Tyk Operator.                        |
+| `Could not check the operator's permissions in a namespace; watching it anyway` | error | The permission check failed, so Tyk Operator watches the namespace. If a permission is missing there, see [Limitations](#limitations).            |
+| `A WATCH_NAMESPACE pattern matches no namespace`                                | info  | Other entries select namespaces, so Tyk Operator continues. Correct the pattern, or restart Tyk Operator after you create a matching namespace. |
+| `A WATCH_NAMESPACE exclusion removes no namespace`                              | info  | The exclusion has no effect. Check its spelling.                                                                                                 |
+| `WATCH_NAMESPACE names a namespace that cannot exist`                           | info  | A name has characters that a namespace name cannot have, such as capital letters. The entry matches no namespace.                                |
+| `WATCH_NAMESPACE has spaces around entries`                                     | info  | Tyk Operator removed the spaces. Versions before v1.7.0 kept them as part of the name.                                                          |
+| `WATCH_NAMESPACE has an empty entry, which means every namespace`               | info  | The value has only names and an empty entry, as in `team-a,`, so Tyk Operator watches all namespaces. Remove the extra comma.                   |
+
+## Limitations
+
+- Tyk Operator watches a new namespace that a pattern matches only after a restart. The same applies to a skipped namespace after you give the missing permissions.
+- On a cluster with a webhook authorizer, such as GKE, Kubernetes cannot fully answer the permission check. Tyk Operator watches each selected namespace. If a permission is missing in one of them, Tyk Operator processes no resources in any namespace, as in versions before v1.7.0.
+- The startup check covers only the permissions in each namespace. With Kubernetes Gateway API support, if a cluster-wide permission on `namespaces` or `gatewayclasses` is missing, Tyk Operator processes no resources in any namespace.
+- Tyk Operator skips the whole namespace when one permission is missing, including the kinds of resources that it has permissions for.
+- Tyk Operator needs both `list` and `watch` on each kind of resource. A namespace where one of them is missing is skipped.
+
+## Related
+
+- [Limit Tyk Operator to Some Namespaces](/api-management/automations/operator/how-to-limit-watched-namespaces)
+- [Install Tyk Operator](/tyk-stack/tyk-operator/installing-tyk-operator)
+- [Get Started with the Kubernetes Gateway API](/product-stack/tyk-operator/gateway-api/get-started)

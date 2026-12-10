@@ -1,0 +1,132 @@
+---
+title: "Limit Tyk Operator to Some Namespaces"
+description: "Set WATCH_NAMESPACE so that Tyk Operator processes custom resources only in the namespaces that you choose, by name or by pattern, and add namespaces later."
+keywords: "Tyk Operator, WATCH_NAMESPACE, namespaces, glob, regular expression, multi-tenancy, RBAC"
+type: how-to
+sidebarTitle: "Limit Watched Namespaces"
+---
+
+<Note>
+Glob patterns, regular expressions and exclusions are available from Tyk Operator v1.7.0. Earlier versions accept only a list of names.
+</Note>
+
+By default, Tyk Operator watches all namespaces: it processes the custom resources, such as `TykOasApiDefinition`, in every namespace of the cluster. This guide shows how to limit it to the namespaces that you choose, for example one namespace for each team that publishes APIs.
+
+## Prerequisites
+
+- Tyk Operator, installed with the Helm chart as release `tyk-operator` in namespace `tyk-operator-system`. See [Install Tyk Operator](/tyk-stack/tyk-operator/installing-tyk-operator). For another release name, use `kubectl get deployments -n tyk-operator-system` to find the name of the deployment.
+- `kubectl` access to the `tyk-operator-system` namespace.
+
+## Choose the Value
+
+`WATCH_NAMESPACE` is a comma-separated list. Each entry is a namespace name, a glob pattern, a regular expression that starts with `regex:`, or an exclusion that starts with `!`.
+
+| Value                    | Tyk Operator watches                                                          |
+| :----------------------- | :---------------------------------------------------------------------------- |
+| `team-a,team-b`          | `team-a` and `team-b`                                                         |
+| `op-*`                   | The namespaces whose names start with `op-`                                   |
+| `op-*,!op-sandbox-*`     | The `op-` namespaces, except the namespaces whose names start with `op-sandbox-` |
+| `team-a,regex:op-[a-z]+` | `team-a`, and `op-` followed by lowercase letters, such as `op-payments`      |
+
+A pattern must match the whole name. An exclusion applies whatever the order of the entries. For the full syntax, see the [WATCH_NAMESPACE Reference](/api-management/automations/operator/watch-namespace-reference#syntax).
+
+To watch all namespaces, leave `WATCH_NAMESPACE` empty. The value `*` matches only the namespaces that exist when Tyk Operator starts, and it uses more memory.
+
+## Set the Value
+
+Tyk Operator reads `WATCH_NAMESPACE` when it starts, from its configuration Secret `tyk-operator-conf` or from an environment variable. These steps use the Secret. If the Helm `envVars` value also sets `WATCH_NAMESPACE`, that value takes precedence: change it there instead.
+
+1. Set the value in the Secret:
+
+   ```bash
+   kubectl patch secret tyk-operator-conf -n tyk-operator-system --type merge \
+     -p '{"stringData":{"WATCH_NAMESPACE":"op-*,!op-sandbox-*"}}'
+   ```
+
+2. Restart Tyk Operator, so that it reads the new value:
+
+   ```bash
+   kubectl rollout restart deployment/tyk-operator-controller-manager -n tyk-operator-system
+   kubectl rollout status deployment/tyk-operator-controller-manager -n tyk-operator-system --timeout=120s
+   ```
+
+3. Read the `Watching namespaces` line in the log of the new pod:
+
+   ```bash
+   kubectl logs deployment/tyk-operator-controller-manager -n tyk-operator-system -c manager | grep "Watching namespaces"
+   ```
+
+   The line lists the namespaces that Tyk Operator watches, for example:
+
+   ```
+   "msg":"Watching namespaces","watchNamespace":"op-*,!op-sandbox-*","count":2,"namespaces":["op-cards","op-payments"]
+   ```
+
+If the rollout does not complete, the new pod stopped with an error and the previous pod continues to run. Find the new pod with `kubectl get pods -n tyk-operator-system`, and read its error with `kubectl logs <pod> -n tyk-operator-system -c manager --previous`. The [WATCH_NAMESPACE Reference](/api-management/automations/operator/watch-namespace-reference#errors-at-startup) explains each error.
+
+## Add a Namespace
+
+Tyk Operator reads the list of namespaces only when it starts. To add a namespace that the value matches, for example `op-orders` for a new team:
+
+1. Create the namespace.
+2. If you give Tyk Operator its permissions one namespace at a time, create them in the new namespace. See [Give Permissions One Namespace at a Time](#give-permissions-one-namespace-at-a-time).
+3. Restart Tyk Operator and read the `Watching namespaces` line, as in steps 2 and 3 of [Set the Value](#set-the-value).
+
+Until the restart, the custom resources in the new namespace get no status.
+
+## Give Permissions One Namespace at a Time
+
+The Helm chart gives Tyk Operator its permissions in all namespaces, with the ClusterRole `tyk-operator-manager-role` and a ClusterRoleBinding. Follow this section only if your installation gives the permissions one namespace at a time.
+
+1. If the value has a glob pattern or a regular expression, give Tyk Operator cluster-wide permission to get and list namespaces:
+
+   ```yaml
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: ClusterRole
+   metadata:
+     name: tyk-operator-list-namespaces
+   rules:
+     - apiGroups: [""]
+       resources: ["namespaces"]
+       verbs: ["get", "list"]
+   ---
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: ClusterRoleBinding
+   metadata:
+     name: tyk-operator-list-namespaces
+   roleRef:
+     apiGroup: rbac.authorization.k8s.io
+     kind: ClusterRole
+     name: tyk-operator-list-namespaces
+   subjects:
+     - kind: ServiceAccount
+       name: tyk-operator-controller-manager
+       namespace: tyk-operator-system
+   ```
+
+2. In each namespace that Tyk Operator watches, add a RoleBinding to a ClusterRole that has the Tyk Operator rules, such as `tyk-operator-manager-role`. A RoleBinding gives the permissions in its own namespace only:
+
+   ```yaml
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: RoleBinding
+   metadata:
+     name: tyk-operator
+     namespace: op-payments
+   roleRef:
+     apiGroup: rbac.authorization.k8s.io
+     kind: ClusterRole
+     name: tyk-operator-manager-role
+   subjects:
+     - kind: ServiceAccount
+       name: tyk-operator-controller-manager
+       namespace: tyk-operator-system
+   ```
+
+At startup, Tyk Operator checks its permissions in each namespace that the value selects. It skips a namespace where a permission is missing, logs the missing permissions, and watches the other namespaces. With Kubernetes Gateway API support, it also needs cluster-wide permissions. See [Permissions](/api-management/automations/operator/watch-namespace-reference#permissions).
+
+## Things to Know
+
+- **Keep related resources in watched namespaces.** An OperatorContext and its Secret must be in namespaces that Tyk Operator watches. For Kubernetes Gateway API resources, see [Get Started with the Kubernetes Gateway API](/product-stack/tyk-operator/gateway-api/get-started).
+- **Set the namespace in `contextRef`.** In most resources, such as `TykOasApiDefinition`, `ApiDefinition` and `SecurityPolicy`, a `contextRef` without `namespace` refers to the `default` namespace. Set `namespace`, or include `default` in the value.
+- **Delete custom resources before you stop watching their namespace.** Tyk Operator does not change the APIs of a namespace that it does not watch. The deletion of a custom resource in that namespace waits until Tyk Operator watches it again.
+- **Delete custom resources before you delete their namespace.** With permissions one namespace at a time, Kubernetes can remove the permissions before Tyk Operator removes its finalizers. The namespace then stays in `Terminating`.
