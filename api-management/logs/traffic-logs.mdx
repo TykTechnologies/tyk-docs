@@ -541,3 +541,40 @@ Only populated for requests to an [MCP](/ai-management/mcp-gateway/overview) Pro
 
   **Example:** `{"is_mcp":true,"jsonrpc_method":"tools/call","primitive_type":"tool","primitive_name":"get_current_weather"}`.
 </ParamField>
+
+
+## Performance Considerations for Detailed Recording
+
+## Performance Considerations for Detailed Recording
+
+### Overview
+
+Detailed recording captures the complete raw HTTP request and response payloads in base64 format for every transaction where it is enabled. While invaluable for debugging and audit compliance, enabling detailed recording incurs non-trivial memory, CPU, latency, and storage overhead across the entire Tyk analytics pipeline.
+
+### Performance Mechanics and Impact
+
+The resource overhead of detailed recording scales primarily with **payload size**, rather than raw request count:
+
+- **Gateway Memory and TTFB Overhead:** When detailed recording is active, the Gateway must buffer the entire upstream response body into memory before sending it to the client. This introduces latency to the Time to First Byte (TTFB) and increases Gateway memory usage. Both request and response payloads are then base64-encoded and serialized into an analytics record.
+- **Pipeline Backpressure:** Analytics records traverse a multi-stage pipeline: Gateway worker buffer -> Redis queue -> Tyk Pump -> (MDCB in hybrid architectures) -> analytics data store. Larger records dramatically increase network and serialization load across every hop.
+- **Redis Saturation and Request Blocking:** If Tyk Pump falls behind or downstream storage experiences write delays, the analytics queue in Redis grows rapidly. If Redis saturates or the Gateway's internal worker buffer fills up (`records_buffer_size`), Gateway worker threads stall waiting to enqueue analytics records, directly blocking client request handling.
+- **Data Expiration:** If Redis queue retention exceeds `storage_expiration_time` during processing bottlenecks, unprocessed records are evicted, leading to analytics data loss.
+
+### Recommendations and Best Practices
+
+To minimize performance degradation while maintaining required visibility:
+
+1. **Scope Granularly:** Avoid enabling detailed recording globally in `tyk.conf`. Instead, enable it selectively at the API Definition level (`enable_detailed_recording: true`) or at the API Key level for targeted troubleshooting sessions.
+2. **Avoid on Large Payloads:** Do not enable detailed recording on APIs that handle large request/response bodies, file streaming, or binary payloads.
+3. **Cap Record Sizes in Tyk Pump:** Configure `max_record_size` in `pump.conf` to truncate raw request and response bodies before forwarding them downstream. Alternatively, configure `omit_detailed_recording: true` for analytics sinks that only require transaction metadata.
+4. **Tune Gateway Analytics Parameters:**
+- Adjust `analytics_config.records_buffer_size` and `analytics_config.pool_size` in `tyk.conf` to accommodate expected traffic volume and payload sizes.
+- For standalone, self-managed environments, evaluate `analytics_config.serializer_type: "protobuf"` to reduce serialization overhead compared to `msgpack` (note: Protobuf serialization is not currently supported in MDCB hybrid setups).
+5. **Size Infrastructure Appropriately:** Ensure Redis memory allocation and Gateway container memory limits are sized to accommodate larger buffered records during peak traffic.
+6. **Benchmark Before Production:** Perform load testing on an isolated Gateway replica with representative production payload sizes, comparing latency, CPU, and memory utilization with detailed recording enabled versus disabled.
+
+### Applies To
+
+- Tyk Gateway 5.0+
+- Tyk Pump 1.8+
+- Tyk Hybrid / MDCB deployments
