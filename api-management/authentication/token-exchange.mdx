@@ -240,6 +240,57 @@ providers:
 | `timeout` | duration string | - | Fixed cache TTL in `"static"` mode (for example, `"2m"`). Still clamped by the exchanged token's expiry. |
 | `safetyMargin` | duration string | `"30s"` | Duration subtracted from the computed TTL to avoid serving near-expired tokens. Applies in both modes. |
 
+### Actor Token (Delegation)
+
+<Note>Available from Tyk 5.17.0</Note>
+
+By default, Tyk Gateway sends only the inbound token as `subject_token`. The exchanged token then represents the subject alone (impersonation). Add an `actorToken` block to a provider to request delegation ([RFC 8693 Section 1.1](https://www.rfc-editor.org/rfc/rfc8693#section-1.1)). Tyk then also sends `actor_token` and `actor_token_type` on the exchange request. The authorization server can record the actor in an `act` claim on the exchanged token. To go back to impersonation, remove the block.
+
+```yaml expandable
+providers:
+  - name: keycloak-prod
+    ...
+    actorToken:
+      source: client_credentials
+      requireMayAct: true
+      clientCredentials:
+        tokenEndpoint: https://idp.example.com/realms/demo/protocol/openid-connect/token
+        clientId: tyk-gateway-actor
+        clientSecret: env://ACTOR_CLIENT_SECRET
+        scopes:
+          - agent
+```
+
+| Field | Default | Description |
+|---|---|---|
+| `source` | - | Required. Where Tyk gets the actor token: `client_credentials`, `header`, or `static`. |
+| `actorTokenType` | `urn:ietf:params:oauth:token-type:access_token` | The `actor_token_type` value sent to the authorization server. Set `urn:ietf:params:oauth:token-type:jwt` only if your authorization server requires it. Tyk accepts no other value. |
+| `requireMayAct` | `false` | When `true`, Tyk checks the inbound token before it calls the authorization server. The inbound token must have a `may_act` claim whose `sub` or `client_id` names the actor. If the check fails, Tyk returns `403 Forbidden` with `error="actor_not_authorized"`. |
+| `clientCredentials.tokenEndpoint` | - | Required for `client_credentials`. The token endpoint that issues the actor token. Must be an absolute `http` or `https` URL. |
+| `clientCredentials.clientId` | - | Required for `client_credentials`. The client ID of the actor. |
+| `clientCredentials.clientSecret` | - | The client secret of the actor. |
+| `clientCredentials.scopes` | - | The scopes requested for the actor token. |
+| `header.name` | `X-Actor-Token` | For `header`. The request header that holds the actor token. |
+| `header.strip` | `true` | For `header`. Removes the header from the request before Tyk sends it to the upstream service. |
+| `header.required` | `true` | For `header`. When `true`, Tyk returns `401 Unauthorized` with `error="invalid_token"` if the header is missing. When `false`, Tyk does the exchange without an actor token. |
+| `static.token` | - | Required for `static`. A fixed actor token. Use it only for tests, because the token does not refresh. |
+
+The actor sources work as follows:
+
+- `client_credentials`: Tyk gets its own actor token from `clientCredentials.tokenEndpoint` with the `client_credentials` grant. It sends the client ID and secret with HTTP Basic authentication. Each Tyk Gateway keeps the actor token in memory until 30 seconds before it expires. If the response has no `expires_in`, Tyk keeps it for 5 minutes. For `requireMayAct`, the actor is `clientCredentials.clientId`.
+- `header`: The caller sends the actor token in a request header. For `requireMayAct`, the actor is the `sub` claim of the actor token. If the actor token is not a JWT, Tyk checks only that `may_act` is present.
+- `static`: Tyk sends `static.token` on each exchange. For `requireMayAct`, Tyk reads the actor the same way as for `header`.
+
+When [caching](#caching) is enabled, Tyk keeps the exchanged tokens for each actor separately. If the actor token is a JWT, a cached exchanged token does not live longer than the actor token.
+
+Tyk rejects the API definition at load time if:
+
+- `actorToken` is set on a provider with `grantType: jwt-bearer`. The jwt-bearer grant has no actor parameter.
+- `source` is missing or is not one of the three values.
+- The sub-block that the `source` requires is missing, or `actorTokenType` has a value that is not allowed.
+
+In Tyk Dashboard, set the actor token on each provider with **Actor token source**. Select **Impersonation (no actor token)**, **Client credentials**, **Request header**, or **Static token**, then complete the fields that show. Set `actorTokenType` in the API definition, because Tyk Dashboard does not show it.
+
 ---
 
 ## Per-operation override
@@ -300,7 +351,6 @@ If you prefer explicit control over the requested scopes, set `scopes` to a non-
 The following limitations apply in Tyk 5.15.0:
 
 - **`private_key_jwt` key support**: `private_key_jwt` client authentication (used with the [`jwt-bearer` grant](#grant-type)) supports RSA-signed certificates only (RS256). EC keys are not supported.
-- **Actor token delegation**: RFC 8693 defines an optional actor-token mechanism for representing a delegation chain (for example, a service acting on behalf of another service, which is itself acting on behalf of a user). Tyk does not currently implement this — token exchange always presents the gateway as the sole confidential client, with no actor token in the request. There is no `actorToken` configuration field.
 
 ---
 
@@ -325,7 +375,7 @@ Tyk writes one JSON log line per exchange decision, using stable, `oauth2_`-name
 | `trace_id` | The OpenTelemetry trace ID for the request. Matches the `trace_id` on the gateway access log line for the same request, so you can join the two. |
 | `oauth2_api_id` | The Tyk API ID the exchange ran on. |
 | `oauth2_provider` | The provider `name` that matched the inbound token. |
-| `oauth2_exchange_outcome` | One of `ok`, `idp_error`, `misconfig`, `no_matching_provider`, or `step_up_required` (`jwt-bearer` grant only). |
+| `oauth2_exchange_outcome` | One of `ok`, `idp_error`, `misconfig`, `no_matching_provider`, `step_up_required` (`jwt-bearer` grant only), `actor_not_authorized`, or `missing_actor_token` ([actor token](#actor-token-delegation) only). |
 | `oauth2_exchange_cache_hit` | Whether the exchanged token was served from cache. |
 | `duration_ms` | Time taken to obtain the exchanged token, in milliseconds. |
 | `oauth2_idp_error` / `oauth2_idp_error_description` | The authorization server's error code and description. Present only on an `idp_error` outcome, and length-capped so an oversized or malicious IdP response cannot bloat the log line. |
@@ -333,6 +383,9 @@ Tyk writes one JSON log line per exchange decision, using stable, `oauth2_`-name
 | `oauth2_exchanged_azp` | The `azp` of the exchanged token, when the authorization server returns one. |
 | `oauth2_audience` | The audience requested for the exchanged token. |
 | `oauth2_scopes_requested` | The scopes requested for the exchanged token. |
+| `oauth2_actor_source` | The `actorToken.source` of the provider. Present only when the provider has an [actor token](#actor-token-delegation). |
+| `oauth2_actor_azp` | The client of the actor: `clientCredentials.clientId`, or the `azp` claim of a JWT actor token. Present only when known. |
+| `oauth2_delegation_observed` | `true` when the exchanged token has an `act` claim, which shows that the authorization server accepted the delegation. Present only when the provider has an actor token. |
 
 ```json
 {
@@ -364,6 +417,8 @@ Tyk fires an audit event for every exchange decision that represents an authoriz
 | `idp_error` | `OAuth2ExchangeFailed` |
 | `no_matching_provider` | `OAuth2ExchangeFailed` |
 | `misconfig` | Not audited |
+| `actor_not_authorized` | Not audited |
+| `missing_actor_token` | Not audited |
 | `step_up_required` (`jwt-bearer` grant only) | Not audited — this is an expected control-flow event relaying a caller-side action, not a failure |
 
 A cache hit still fires `OAuth2ExchangeSucceeded`, because a backend call is still being made on the subject's behalf even though the exchanged token itself came from cache rather than a fresh round-trip to the authorization server.
@@ -383,7 +438,7 @@ The span carries three attributes, using the same bounded values as the metric l
 | Attribute | Description |
 |---|---|
 | `oauth2.exchange.provider` | The matched provider name. |
-| `oauth2.exchange.outcome` | One of `ok`, `idp_error`, `misconfig`, `no_matching_provider`, or `step_up_required` (`jwt-bearer` grant only). |
+| `oauth2.exchange.outcome` | The same values as `oauth2_exchange_outcome` in the structured log line. |
 | `oauth2.exchange.cache_status` | `hit` or `miss`. |
 
 On a cache miss, the call to the authorization server's token endpoint appears as a child HTTP client span under `oauth2.exchange`, since Tyk's IdP client is already traced. On a cache hit, there's no such child span at all — the trace shows the absence of a round-trip. This makes it easy to tell, at a glance, whether a given request paid the cost of a live IdP call or was served entirely from cache. Put together, a single trace shows the inbound request, the exchange decision, the IdP round-trip (or its absence), and the upstream call, in order.
