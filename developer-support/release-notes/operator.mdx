@@ -14,6 +14,146 @@ Only the most recent Tyk Operator release is supported. We recommend staying cur
 
 ---
 
+## 1.7 Release Notes
+
+### 1.7.0 Release Notes
+
+#### Release Date xx December 2026
+
+#### Release Highlights
+
+**Declarative Management of the Tyk Developer Portal**
+
+This release adds Kubernetes Custom Resources for the [Tyk Developer Portal](/portal/overview/intro). Platform teams can describe the Portal in Git, such as which Products are published, on which Plans and in which Catalogues, and Tyk Operator keeps the live Portal in line with that description.
+
+The new resources cover Portal Providers, Products, Plans, Catalogues, Organisations, Teams and OAuth providers. To connect Tyk Operator to the Portal, add the Portal address and token to an [OperatorContext](/product-stack/tyk-operator/getting-started/tyk-operator-multiple-organisations#connect-an-operatorcontext-to-the-developer-portal).
+
+These resources require Tyk Developer Portal 1.21.0 or later with the Client IdP Registry enabled, and Tyk Dashboard and Tyk Gateway 5.14.0 or later.
+
+In this release, we have updated Tyk Operator to Golang 1.27 for enhanced security and performance.
+
+For a comprehensive list of changes, please refer to the detailed [changelog](#Changelog-v1.7.0) below.
+
+#### Breaking Changes
+This release has no breaking changes.
+
+#### Dependencies
+##### 3rd Party Dependencies & Tools
+
+| Third Party Dependency                                     | Tested Versions        | Compatible Versions              | Comments | 
+| :--------------------------------------------------------- | :--------------------- | :------------------------------- | :------- | 
+| [Kubernetes](https://kubernetes.io)                        | 1.35.x, 1.36.x         | 1.34.x to 1.36.x                 |          | 
+
+Given the time difference between your upgrade and the release of this version, we recommend customers verify the ongoing support of third-party dependencies they install, as their status may have changed since the release.
+
+#### Deprecations
+There are no deprecations in this release.
+
+#### Upgrade instructions
+
+Go to the [Upgrading Tyk Operator](/tyk-stack/tyk-operator/installing-tyk-operator) section for detailed upgrade instructions.
+
+
+#### Downloads
+- [Docker image v1.7.0](https://hub.docker.com/r/tykio/tyk-operator/tags?page=&page_size=&ordering=&name=v1.7.0)
+  - ```bash
+    docker pull tykio/tyk-operator:v1.7.0
+    ```
+- Helm chart
+  - [Tyk Charts 5.5.1](/developer-support/release-notes/helm-chart#5-5-release-notes)
+
+
+#### Changelog
+<a id="Changelog-v1.7.0" data-scroll-offset></a>
+
+##### Changed
+
+<AccordionGroup>
+
+<Accordion title='Updated to Go 1.27'>
+{/* TT-19010 */}
+Tyk Operator has been updated to build with Go 1.27, keeping the toolchain current with upstream Go security and performance updates.
+</Accordion>
+
+</AccordionGroup>
+
+##### Added
+
+<AccordionGroup>
+
+<Accordion title='Added declarative management of the Tyk Developer Portal'>
+{/* TT-18731, TT-18115, TT-18116, TT-18397, TT-18406, TT-18442, TT-18448, TT-18449, TT-19488, TT-19554 */}
+Tyk Operator can manage the configuration of the [Tyk Developer Portal](/portal/overview/intro) as Kubernetes resources. Platform teams keep the Portal configuration in Git, and Tyk Operator creates, updates and deletes the matching objects in the Portal.
+
+This release adds these Custom Resources:
+
+- `TykPortalProvider`: connects the Portal to a Tyk Dashboard. The Dashboard API key is read from a Kubernetes Secret, and `policiesTags` sets the Policy tags that the Portal imports.
+- `TykPortalProduct`: a Product, with its APIs, tags, logo and preview images. For Dynamic Client Registration (DCR), `dcrClientTypeRefs` sets the client types that developers can choose from.
+- `TykPortalPlan`: a Plan, with the rate limit, quota and key expiry of its Policy, and its access request settings. Tyk Operator manages the Plan's Policy through the Portal, and reverts changes made to it in Tyk Dashboard.
+- `TykPortalCatalogue`: publishes Products and Plans with `Public` or `Private` visibility. A Private Catalogue has an audience of Organisations and Teams. Tyk Operator writes a Catalogue only when every resource that it references exists in the Portal.
+- `TykPortalOrganisation` and `TykPortalTeam`: the Organisations and Teams that group API consumers. Team members are not managed.
+- `TykPortalOAuthProvider`: an external identity provider for DCR, with its client types. The registration access token is read from a Kubernetes Secret.
+
+Each resource is identified in the Portal by its Kubernetes namespace and name. If an object with that identity already exists in the Portal, Tyk Operator takes it over. Each resource reports its state in status conditions such as `Ready` and `Synced`. Developer apps, credentials, access requests and Portal user accounts stay self-service, and Tyk Operator does not manage them.
+
+To connect Tyk Operator to the Portal, set the new optional `portal_url` and `portal_auth` fields in an [OperatorContext](/product-stack/tyk-operator/getting-started/tyk-operator-multiple-organisations#connect-an-operatorcontext-to-the-developer-portal), and reference it from each Portal resource with `contextRef`. Keep the token in the OperatorContext Secret under the `TYK_PORTAL_AUTH` key. `portal_url` must include the `/portal-api` path. Tyk Operator checks the connection when the OperatorContext or its Secret changes, and every 5 minutes. It reports the result in `status.tyk_portal` as `Connected`, `Refused`, `Unavailable` or `Misconfigured`. A Portal connection problem does not affect the Tyk Dashboard resources that use the same OperatorContext.
+
+Deleting a resource deletes its object in the Portal. Deleting a `TykPortalOrganisation` also deletes its Teams in the Portal, revokes its developers' apps and credentials, and moves its developers to the Default Organisation. To keep the Organisation or Team in the Portal, set `deletionPolicy.portal: Orphan` before you delete the resource.
+
+When the Portal deletes a Provider, it also deletes the Policies that the Provider imported. The `deletionPolicy.securityPolicies` field of `TykPortalProvider` decides what happens to `SecurityPolicy` resources whose tags match the Provider's `policiesTags`: `Reject` blocks the delete, `Restore` recreates their Policies after the delete, and `Cascade` deletes those `SecurityPolicy` resources as well.
+
+These settings apply to all Portal resources:
+
+| Environment variable | Helm value | Default | Description |
+| :------------------- | :--------- | :------ | :---------- |
+| `TYK_OPERATOR_PORTAL_RESYNCINTERVAL` | `portal.resyncInterval` | `15m` | How often Tyk Operator reads each Portal resource back from the Portal, to revert changes made in the Portal. `0` turns the check off. |
+| `TYK_OPERATOR_PORTAL_PROVIDERDELETIONPOLICY` | `portal.providerDeletionPolicy` | `Reject` | The `deletionPolicy.securityPolicies` value for a `TykPortalProvider` that does not set one. |
+| `TYK_OPERATOR_PORTAL_PROVIDERTIMEOUT` | `portal.providerTimeout` | `10s` | The time limit for each `TykPortalProvider` create, update and sync call to the Portal. |
+
+These resources require Tyk Developer Portal 1.21.0 or later with the Client IdP Registry enabled (`TYK_PORTAL_ENABLEIDPREGISTRY=true`), and Tyk Dashboard and Tyk Gateway 5.14.0 or later. While the Client IdP Registry is disabled, Tyk Operator sends nothing to the Portal, and the resources report the `IdPRegistryDisabled` reason.
+</Accordion>
+
+</AccordionGroup>
+
+##### Fixed
+
+<AccordionGroup>
+
+<Accordion title='Fixed APIs keeping the old certificate after TLS Secret rotation'>
+{/* TT-18943 */}
+Resolved an issue where rotating a Kubernetes TLS Secret could leave a Tyk Classic API on the old certificate. This happened when a `TykCertificate` resource and an `ApiDefinition` (for example in `upstreamCertificateRefs`) used the same Secret. Tyk Operator did not log or retry the failed update.
+
+Tyk Operator now moves the API to the new certificate after every rotation, and retries the update with backoff when it fails.
+</Accordion>
+
+<Accordion title='Fixed the Tyk Operator Helm chart ignoring tolerations, affinity and pod labels'>
+{/* TT-18898 */}
+Resolved an issue where the Tyk Operator Helm chart accepted the `tolerations`, `affinity`, `podLabels` and `global.imageRegistry` values but did not apply them to the Tyk Operator Deployment, and reported no error. This affected chart versions 1.4.x and later. On tainted node pools, the Tyk Operator pod could fail to schedule.
+
+The chart applies these values again. With default values, the rendered chart is unchanged.
+</Accordion>
+
+<Accordion title='Fixed empty YAML documents in the Helm chart output'>
+{/* TT-17942 */}
+Resolved an issue where the Tyk Operator Helm chart rendered empty YAML documents when the ServiceMonitor (the default), the webhooks or cert-manager were disabled. Strict GitOps tools, such as Argo CD, could fail to parse this output. The chart no longer renders empty documents.
+</Accordion>
+
+</AccordionGroup>
+
+##### Security Fixes
+
+<AccordionGroup>
+
+<Accordion title='Resolved CVEs'>
+We have addressed CVEs reported in dependent libraries, providing increased protection against security vulnerabilities, including, but not limited to:
+
+- <a href="https://nvd.nist.gov/vuln/detail/CVE-2026-116591" target="_blank">CVE-2026-116591</a>
+- <a href="https://nvd.nist.gov/vuln/detail/CVE-2026-97048" target="_blank">CVE-2026-97048</a>
+
+</Accordion>
+
+</AccordionGroup>
+
 ## 1.6 Release Notes
 
 ### 1.6.0 Release Notes
