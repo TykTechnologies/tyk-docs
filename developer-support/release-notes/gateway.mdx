@@ -1295,6 +1295,202 @@ We have addressed CVEs reported in dependent libraries, providing increased prot
 
 ## 5.13 Release Notes 
 
+### 5.13.9 Release Notes
+
+#### Release Date xx December
+
+#### Release Highlights
+
+This patch implements several changes and fixes to improve the stability and correct the behavior of the Gateway.
+
+Tyk Gateway is now built with Go 1.27. To keep TLS behavior unchanged in this patch, the new configuration option `legacy_tls_defaults` is enabled by default in 5.13.x.
+
+This release also includes changes that can affect some deployments. Before you upgrade, read the [Breaking Changes](#breaking-changes-5.13.9) section to check whether you're affected and what to do.
+
+For a comprehensive list of changes, please refer to the detailed [changelog](#Changelog-v5.13.9) below.
+
+#### Breaking Changes
+<a id="breaking-changes-5.13.9"></a>
+
+
+**Stricter endpoint matching for Tyk OAS APIs**
+{/* TT-18034 */}
+
+Tyk Gateway now matches the endpoints of Tyk OAS APIs only against the path that is forwarded upstream, after the listen path is stripped. Allow list (`allow`) and Ignore Authentication (`ignoreAuthentication`) entries grant access only to the exact operation declared in the API definition. This applies whether `strip_listen_path` is enabled or not. Tyk Classic APIs are not affected.
+
+You're affected if any of the following apply to your Tyk OAS APIs:
+
+- **Paths that repeat the listen path.** If an API's paths start with its own listen path, clients that send requests without the repeated prefix now get `HTTP 403 Forbidden` (Allow list) or `HTTP 401 Unauthorized` (Ignore Authentication).
+- **Prefix and suffix matching.** Allow list and Ignore Authentication entries no longer match longer paths, whatever `enable_path_prefix_matching` and `enable_path_suffix_matching` are set to. For example, an Allow list entry for `/users` no longer allows `/users/123`, and an Ignore Authentication entry for `/health` no longer skips authentication for `/health/live`. Wildcard paths such as `/files/*` still match the rest of the path.
+- **Path parameters.** Path parameter values are now checked against the schema declared in the API definition. An invalid value on an allow-listed operation is rejected with `HTTP 403 Forbidden`, or with the configured error code (`422` by default) when Validate Request is enabled. On an Ignore Authentication operation, an invalid value no longer skips authentication.
+- **Per-endpoint middleware with prefix and suffix matching.** With both `enable_path_prefix_matching` and `enable_path_suffix_matching` enabled, per-endpoint middleware (such as transforms, caching, rate limits and timeouts) no longer applies to requests whose URL repeats the listen path.
+
+**What to do:** Before you upgrade, check that your Tyk OAS API definitions declare every operation that clients call, and update clients that rely on the previous matching. To keep the previous behavior temporarily, set the new Gateway configuration option `allow_unsafe_listen_path_matching` to `true` (default `false`, environment variable `TYK_GW_ALLOWUNSAFELISTENPATHMATCHING`). This option turns off the protection added in this release, so use it only while you update your APIs.
+
+**Tyk Gateway no longer starts with an empty or default secret**
+{/* TT-18752, TT-19343 */}
+
+Tyk Gateway now refuses to start if its secret (`secret` in `tyk.conf`, or `TYK_GW_SECRET`) is empty, contains only spaces, or is the default value from Tyk's example configuration files. The Gateway exits with an error that says what to set. The check runs after `env://` and other references are resolved, and applies to every deployment, including Data Plane Gateways. The example configuration files, Docker image and packages no longer include a default secret. There is no option to keep the previous behavior.
+
+You're affected if your Gateway runs without a secret, or with the default secret from the example configuration (for example, a Docker or package install where you didn't set your own). Gateways that use your own secret are not affected.
+
+**What to do:** Before you upgrade:
+
+- Set `TYK_GW_SECRET` (or `secret` in `tyk.conf`) to your own strong value. If Tyk Dashboard manages this Gateway, set the same value in the Dashboard's `tyk_api_config.secret`.
+- If you change the secret and `security.private_certificate_encoding_secret` is not set, first set it to the old secret on the Gateway (and on the Dashboard, if its `tyk_api_config.secret` was the old value), so stored certificates can still be read.
+- Data Plane Gateways that ran without a secret must be able to reach MDCB on their first start after the upgrade, because RPC backups made with the old secret can't be read. MCP OAuth broker grants made with the old secret are not kept.
+
+#### Deprecations
+<a id="deprecations-5.13.9"></a>
+
+**`enable_non_transactional_rate_limiter`**
+
+The Gateway configuration option `enable_non_transactional_rate_limiter` is now deprecated. It has had no effect since Tyk 5.13.0, because the Redis and Sentinel rate limiters run as a single script in Redis. The option is still accepted, so existing configurations continue to load, and you can remove it from your configuration.
+
+#### Dependencies 
+<a id="dependencies-5.13.9"></a>
+
+##### Compatibility Matrix For Tyk Components
+
+| Gateway Version | Recommended Releases | Backwards Compatibility |
+| :------ | :---------------- | :---------------- |
+| 5.13.9  | MDCB v2.15.0      | MDCB v2.14.0      |
+|         | Operator v1.7.0   | Operator v0.17    |
+|         | Sync v2.3.1       | Sync v2.3.0       |
+|         | Helm Chart v5.5.1 | Helm all versions |
+|         | Pump v1.19.0      | Pump all versions |
+
+##### 3rd Party Dependencies & Tools
+
+| Third Party Dependency                   | Tested Versions     | Compatible Versions | Comments | 
+| :--------------------------------------- | :------------------ | :------------------ | :------- | 
+| [Golang](https://go.dev/dl/)             | 1.27                |  1.27               | [Go plugins](/api-management/plugins/golang) must be built using Go 1.27 | 
+| [Redis](https://redis.io/download/)      | 7.x, 7.4.x, 8.x     | 6.2.x, 7.x, 7.4.x, 8.x (up to 8.4)   | | 
+| [Valkey](https://valkey.io/download/)    | 7.2.x, 8.0.x, 8.1.x, 9.1.x | 7.2.x, 8.0.x, 8.1.x, 9.1.x | | 
+| [OpenAPI Specification](https://spec.openapis.org/oas/v3.1.2.html) | 3.1.x, 3.0.x | 3.1.x, 3.0.x | Supported by [Tyk OAS](/api-management/gateway-config-tyk-oas)|
+
+Given the potential time difference between your upgrade and the release of this version, we recommend users verify the ongoing support of third-party dependencies they install, as their status may have changed since the release.
+
+#### Upgrade instructions
+<a id="upgrade-5.13.9"></a>
+
+If you are upgrading to 5.13.9, please follow the detailed [upgrade instructions](#upgrading-tyk).
+
+#### Downloads
+
+- [Docker Image to pull](https://hub.docker.com/r/tykio/tyk-gateway/tags?page=&page_size=&ordering=&name=v5.13.9)
+  - ```bash
+    docker pull tykio/tyk-gateway:v5.13.9
+    ```
+- Helm charts
+  - [Tyk Charts](/developer-support/release-notes/helm-chart)
+
+- [Source code tarball of Tyk Gateway v5.13.9](https://github.com/TykTechnologies/tyk/releases/tag/v5.13.9)
+
+#### Changelog
+<a id="Changelog-v5.13.9" data-scroll-offset></a>
+
+##### Changed
+
+<AccordionGroup>
+
+<Accordion title='Updated Golang version to 1.27'>
+{/* TT-19010 */}
+Tyk Gateway has been updated to build with Go 1.27, keeping the toolchain current with upstream Go security and performance updates. Go plugins must be built using Go 1.27.
+
+To keep the previous TLS behavior, this release also adds the `legacy_tls_defaults` configuration option, which is enabled by default in 5.13.x (LTS Branch).
+
+With Go 1.27, `tyk lint` error messages for values of the wrong type no longer include the Go type name, for example `Go struct field .enable_jsvm of type bool` instead of `Go struct field Config.enable_jsvm of type bool`. Update any scripts that match these messages.
+</Accordion>
+
+</AccordionGroup>
+
+##### Added
+
+<AccordionGroup>
+
+<Accordion title='Added an option to keep the previous TLS defaults after the Go 1.27 upgrade'>
+{/* TT-19855 */}
+Go 1.27 no longer offers the 3DES and RSA key exchange cipher suites by default. The new Gateway configuration option `legacy_tls_defaults` (environment variable `TYK_GW_LEGACYTLSDEFAULTS`) keeps the cipher suites that Tyk Gateway offered before, so TLS behavior doesn't change in this patch.
+
+When enabled, the Gateway listeners and its outgoing connections (for example to upstream services, MDCB, webhooks and JWKS endpoints) accept and offer the 3DES and RSA key exchange cipher suites wherever no cipher list is configured. TLS versions are not changed: Tyk Gateway still requires TLS 1.2 unless `http_server_options.min_version` or `proxy_ssl_min_version` say otherwise.
+
+In 5.13.x (LTS Branch), the option is enabled when it is not set. Explicit settings such as `http_server_options.ssl_ciphers`, `proxy_ssl_ciphers` and the minimum TLS version options always take precedence. Set `legacy_tls_defaults` to `false` to use Go's stricter defaults. This option is temporary and will be removed in a future release.
+</Accordion>
+
+</AccordionGroup>
+
+##### Fixed
+
+<AccordionGroup>
+
+<Accordion title='Fixed endpoint matching for Allow list and Ignore Authentication on Tyk OAS APIs'>
+{/* TT-18034 */}
+For Tyk OAS APIs, Allow list and Ignore Authentication entries could admit requests that didn't match a declared operation in some listen path configurations. Tyk Gateway now evaluates each request against the path that is forwarded upstream, and these entries grant access only to the exact operation declared in the API definition, including checks on path parameter values. Tyk Classic APIs are not affected.
+
+To keep the previous behavior temporarily, set the new configuration option `allow_unsafe_listen_path_matching` to `true` (default `false`).
+
+This may affect clients of Tyk OAS APIs whose paths repeat the listen path, or that rely on prefix matching for Allow list or Ignore Authentication entries. See [Breaking Changes](#breaking-changes-5.13.9) for details.
+</Accordion>
+
+<Accordion title='Fixed the certificate list returning no certificates on repeated calls'>
+{/* TT-14003 */}
+The Tyk Gateway API endpoint `GET /tyk/certs` could return `{"certs":null}` on the second and later calls when called without `org_id`, and on Data Plane Gateways in MDCB deployments, so administrators couldn't use it to check which certificates a Gateway holds. The endpoint now returns the same, complete list on every call, on standalone, Control Plane and Data Plane Gateways, and lists each certificate only once.
+
+When there are no matching certificates, the response is now `{"certs":[]}` instead of `{"certs":null}`. If your scripts check for `null`, update them to handle an empty list.
+</Accordion>
+
+<Accordion title='Fixed the Redis rate limiter allowing extra requests when Gateway clocks differ'>
+{/* TT-18135 */}
+With the Redis rate limiter (`enable_redis_rolling_limiter`), Gateways sharing a Redis instance each used their own system clock to decide which earlier requests still counted towards a rate limit. When the clocks differed, a client could send more requests than its rate limit allowed, and `X-RateLimit-Remaining` could go up between responses.
+
+All Gateways now use the Redis server's clock for the rate limit window, so requests are counted the same way whichever Gateway handles them. Old and new Gateways can share the same Redis data during a rolling upgrade.
+
+The `enable_non_transactional_rate_limiter` option, which has had no effect since Tyk 5.13.0, is now deprecated. See [Deprecations](#deprecations-5.13.9) for details.
+</Accordion>
+
+<Accordion title='Fixed plugin bundle downloads affecting other APIs'>
+{/* TT-19014 */}
+After Tyk Gateway downloaded a plugin bundle for one API, other outgoing connections from the same Gateway could behave differently. As a result, unrelated APIs and integrations could fail, for example, external OAuth token validation, upstream OAuth, OpenID Connect, service discovery, webhooks and the connection to Tyk Dashboard, especially when the external service required TLS 1.3.
+
+Bundle download settings now apply only to the bundle download itself, and other connections keep their configured behavior.
+</Accordion>
+
+<Accordion title='Fixed JWT custom claim validation rejecting claim paths with hyphens or slashes'>
+{/* TT-19612 */}
+On Tyk OAS APIs with JWT authentication, a custom claim validation rule whose claim path contained a character such as `-` or `/` (for example `x-tenant-id` or `resource_access.my-client.roles`) made Tyk Gateway reject every request with `HTTP 401 Unauthorized` and the message "Key not authorized: invalid claim path", even when the rule was non-blocking and the claim was present.
+
+These claim paths are now found and validated like any other claim, and non-blocking rules never reject a request. A blocking rule whose claim can't be found is rejected as a missing claim. To match a claim name that contains a dot, such as `https://example.com/roles`, escape the dot: `https://example\.com/roles`.
+
+APIs that currently reject all traffic because of such a rule will start accepting tokens that satisfy it after you upgrade. Claim paths that already worked behave as before.
+</Accordion>
+
+<Accordion title='Fixed truncated streamed responses from MCP Proxies'>
+{/* TT-19862 */}
+For MCP Proxies that stream responses using server-sent events (SSE), Tyk Gateway could drop the last bytes of an upstream response, so clients received a cut-off body. This was most visible with compressed event streams, which clients then failed to decode. Every byte the upstream sends now reaches the client.
+</Accordion>
+
+</AccordionGroup>
+
+##### Security Fixes
+
+<AccordionGroup>
+
+<Accordion title='Resolved CVEs'>
+We have addressed CVEs reported in dependent libraries, providing increased protection against security vulnerabilities, including, but not limited to:
+
+- <a href="https://nvd.nist.gov/vuln/detail/CVE-2026-124851" target="_blank">CVE-2026-124851</a>
+</Accordion>
+
+<Accordion title='Tyk Gateway now requires a secret at startup'>
+{/* TT-18752 */}
+Tyk Gateway now checks at startup that its secret (`secret` in `tyk.conf`, or `TYK_GW_SECRET`) is set, and exits with an error if it isn't. There is no option to turn this check off.
+
+This may affect Gateways that run without a secret. See [Breaking Changes](#breaking-changes-5.17.0) for what to do before you upgrade.
+</Accordion>
+
+</AccordionGroup>
+
 ### 5.13.8 Release Notes
 
 #### Release Date 25 November 2026
