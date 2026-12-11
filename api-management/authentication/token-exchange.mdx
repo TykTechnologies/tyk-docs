@@ -43,6 +43,33 @@ When a request arrives at a Tyk API with token exchange enabled:
 
 If no configured provider's `issuers` list matches the inbound token's `iss` claim, Tyk returns `403 Forbidden` with `error="no_matching_provider"`.
 
+### Requested Token Type
+
+<Note>Available from Tyk 5.17.0</Note>
+
+Under the default `token-exchange` grant, Tyk Gateway always asks the authorization server for an access token. Each exchange request contains this parameter:
+
+```text
+requested_token_type=urn:ietf:params:oauth:token-type:access_token
+```
+
+Tyk Gateway checks the token type in the response before it uses the token:
+
+| Response From the Authorization Server | Result |
+|---|---|
+| `issued_token_type` is `urn:ietf:params:oauth:token-type:access_token` | Tyk Gateway forwards the token to the upstream service. |
+| `issued_token_type` is absent | Tyk Gateway forwards the token to the upstream service. |
+| `issued_token_type` has a different value, such as `urn:ietf:params:oauth:token-type:jwt` or `urn:ietf:params:oauth:token-type:id_token` | Tyk Gateway returns `502 Bad Gateway`. |
+| `token_type` is `N_A` (any case) | Tyk Gateway returns `502 Bad Gateway`. |
+
+When Tyk Gateway refuses a token, it does not forward the token to the upstream service and does not cache it. The response body contains `"error":"exchange_failed"`, and `idp_error_description` gives the reason. Tyk Gateway records the `unexpected_token_type` outcome described in [Observability](#observability).
+
+The [jwt-bearer grant](#grant-type) does not send `requested_token_type` and does not check the token type in the response.
+
+<Note>
+Before you upgrade to Tyk 5.17.0, check your authorization server. If it rejects the `requested_token_type` parameter, or does not let the client request an access token, token exchange requests fail after the upgrade.
+</Note>
+
 ---
 
 ## Configure token exchange
@@ -98,7 +125,7 @@ Each entry in `providers` matches inbound tokens by `iss` claim and routes excha
 | `defaultTarget.audience` | string | No | Default audience requested for the exchanged token. Applied when no per-operation override is set. |
 | `defaultTarget.scopes` | array of strings | No | Default scopes requested. Applied when no per-operation override is set. |
 | `timeout` | duration string | No | Per-call timeout for requests to `tokenEndpoint`. Accepts values such as `"5s"` or `"500ms"`. Defaults to `"15s"`. |
-| `customParams` | map | No | Additional form parameters appended to the exchange request. Standard RFC 8693 keys (`grant_type`, `subject_token`, `audience`, and others) are reserved and cannot be overridden. |
+| `customParams` | map | No | Additional form parameters appended to the exchange request. Standard RFC 8693 keys (`grant_type`, `subject_token`, `requested_token_type`, `audience`, and others) are reserved and cannot be overridden. |
 
 ### Grant Type
 
@@ -325,10 +352,12 @@ Tyk writes one JSON log line per exchange decision, using stable, `oauth2_`-name
 | `trace_id` | The OpenTelemetry trace ID for the request. Matches the `trace_id` on the gateway access log line for the same request, so you can join the two. |
 | `oauth2_api_id` | The Tyk API ID the exchange ran on. |
 | `oauth2_provider` | The provider `name` that matched the inbound token. |
-| `oauth2_exchange_outcome` | One of `ok`, `idp_error`, `misconfig`, `no_matching_provider`, or `step_up_required` (`jwt-bearer` grant only). |
+| `oauth2_exchange_outcome` | One of `ok`, `idp_error`, `misconfig`, `no_matching_provider`, `unexpected_token_type` (`token-exchange` grant only, from Tyk 5.17.0), or `step_up_required` (`jwt-bearer` grant only). |
 | `oauth2_exchange_cache_hit` | Whether the exchanged token was served from cache. |
 | `duration_ms` | Time taken to obtain the exchanged token, in milliseconds. |
 | `oauth2_idp_error` / `oauth2_idp_error_description` | The authorization server's error code and description. Present only on an `idp_error` outcome, and length-capped so an oversized or malicious IdP response cannot bloat the log line. |
+| `oauth2_requested_token_type` | The token type that Tyk requested: `urn:ietf:params:oauth:token-type:access_token`. Present only on an `unexpected_token_type` outcome. Available from Tyk 5.17.0. |
+| `oauth2_issued_token_type` | The `issued_token_type` that the authorization server returned. If Tyk refused the token because of its `token_type`, the value is `token_type=` followed by that value, for example `token_type=N_A`. Present only on an `unexpected_token_type` outcome, and length-capped. Available from Tyk 5.17.0. |
 | `oauth2_subject_azp` | The `azp` (authorized party) of the inbound token — the client application the token was issued to. |
 | `oauth2_exchanged_azp` | The `azp` of the exchanged token, when the authorization server returns one. |
 | `oauth2_audience` | The audience requested for the exchanged token. |
@@ -363,6 +392,7 @@ Tyk fires an audit event for every exchange decision that represents an authoriz
 | `ok` (including cache hits) | `OAuth2ExchangeSucceeded` |
 | `idp_error` | `OAuth2ExchangeFailed` |
 | `no_matching_provider` | `OAuth2ExchangeFailed` |
+| `unexpected_token_type` | `OAuth2ExchangeFailed` |
 | `misconfig` | Not audited |
 | `step_up_required` (`jwt-bearer` grant only) | Not audited — this is an expected control-flow event relaying a caller-side action, not a failure |
 
@@ -383,7 +413,7 @@ The span carries three attributes, using the same bounded values as the metric l
 | Attribute | Description |
 |---|---|
 | `oauth2.exchange.provider` | The matched provider name. |
-| `oauth2.exchange.outcome` | One of `ok`, `idp_error`, `misconfig`, `no_matching_provider`, or `step_up_required` (`jwt-bearer` grant only). |
+| `oauth2.exchange.outcome` | One of `ok`, `idp_error`, `misconfig`, `no_matching_provider`, `unexpected_token_type` (`token-exchange` grant only), or `step_up_required` (`jwt-bearer` grant only). |
 | `oauth2.exchange.cache_status` | `hit` or `miss`. |
 
 On a cache miss, the call to the authorization server's token endpoint appears as a child HTTP client span under `oauth2.exchange`, since Tyk's IdP client is already traced. On a cache hit, there's no such child span at all — the trace shows the absence of a round-trip. This makes it easy to tell, at a glance, whether a given request paid the cost of a live IdP call or was served entirely from cache. Put together, a single trace shows the inbound request, the exchange decision, the IdP round-trip (or its absence), and the upstream call, in order.
