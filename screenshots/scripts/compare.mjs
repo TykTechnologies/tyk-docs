@@ -29,7 +29,18 @@ const args = Object.fromEntries(
 );
 // Captures are deterministic, so any differing pixel is a real change.
 const threshold = Number(args.threshold ?? 0);
-const version = process.env.TYK_PRODUCT_VERSION ?? 'local';
+const componentFilter = typeof args.component === 'string' ? args.component : null;
+// Per-component product label, version variable and manifest key. Dashboard is the default.
+const COMPONENTS = {
+  'developer-portal': { label: 'Tyk Developer Portal', env: 'TYK_PORTAL_VERSION', key: 'portal_version' },
+  'ai-studio': { label: 'Tyk AI Studio', env: 'AI_STUDIO_VERSION', key: 'ai_studio_version' },
+  // Tyk Cloud has no version number. The manifest records the capture date.
+  'tyk-cloud': { label: 'Tyk Cloud', env: 'TYK_CLOUD_CAPTURED', key: 'cloud_captured' },
+};
+const comp = COMPONENTS[componentFilter] ?? { label: 'Tyk Dashboard', env: 'TYK_PRODUCT_VERSION', key: 'version' };
+const version =
+  process.env[comp.env] ??
+  (componentFilter === 'tyk-cloud' ? new Date().toISOString().slice(0, 10) : process.env.TYK_PRODUCT_VERSION ?? 'local');
 
 function listPngs(dir) {
   if (!fs.existsSync(dir)) return [];
@@ -62,18 +73,29 @@ for (const rel of listPngs(outDir)) {
 }
 
 const captured = new Set(results.map((r) => r.image));
+const activeComponents = componentFilter
+  ? new Set([componentFilter])
+  : new Set(results.map((r) => byImage.get(r.image)?.get('component')).filter(Boolean));
+if (!activeComponents.size) activeComponents.add('dashboard');
+
 const missing = entries
-  .filter((e) => e.get('source') === 'auto' && !captured.has(e.get('image')))
+  .filter((e) => e.get('source') === 'auto' && activeComponents.has(e.get('component')) && !captured.has(e.get('image')))
   .map((e) => e.get('image'));
 
 if (args.write) {
-  manifest.set('version', version);
-  fs.writeFileSync(manifestPath, manifest.toString());
+  // Change only the version line. Writing the parsed document back would
+  // reformat the whole file and show a diff even when nothing changed.
+  const text = fs.readFileSync(manifestPath, 'utf8');
+  const line = new RegExp(`^${comp.key}:.*$`, 'm');
+  const updated = line.test(text)
+    ? text.replace(line, `${comp.key}: ${version}`)
+    : text.replace(/^images:/m, `${comp.key}: ${version}\nimages:`);
+  if (updated !== text) fs.writeFileSync(manifestPath, updated);
 }
 
 const lines = [];
 const changed = results.filter((r) => r.status !== 'same');
-lines.push(`Screenshots captured from **Tyk Dashboard ${version}**: ${results.length} captured, ${changed.length} new or changed.`, '');
+lines.push(`Screenshots captured from **${comp.label} ${version}**: ${results.length} captured, ${changed.length} new or changed.`, '');
 if (changed.length) {
   lines.push('| Image | Status |', '|---|---|');
   for (const r of changed) lines.push(`| \`${r.image}\` | ${r.status}${r.inManifest ? '' : ' (not in manifest)'} |`);

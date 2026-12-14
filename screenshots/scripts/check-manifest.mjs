@@ -13,11 +13,56 @@ const root = path.resolve(here, '..', '..');
 const manifest = YAML.parse(fs.readFileSync(path.resolve(here, '..', 'manifest.yaml'), 'utf8'));
 
 // Folders whose images are tracked. Grow this list as pages move to automation.
-const COVERED = ['img/dashboard/users'];
+const COVERED = [
+  'img/dashboard/users',
+  'img/portal/menus',
+  'img/portal/email',
+  'img/portal/consumer',
+  'img/portal/pages',
+  'img/portal/reset-password',
+  'img/portal/setup-email',
+  'img/portal/themes',
+  'img/portal/organisations',
+  'img/portal/catalog',
+  'img/portal/webhooks',
+  'img/portal/doc-only',
+  'img/portal/dcr',
+  'img/portal/custom-attributes',
+  'img/portal/sso',
+  'img/portal/custom-credentials',
+  'img/portal/rate-limit-keys',
+  'img/portal/api-owner',
+  'img/portal/approve-requests',
+  'img/portal/streams-webhooks',
+  'img/portal/getting-started',
+  'img/dashboard/middleware',
+  'img/dashboard/classic-api',
+  'img/dashboard/keys',
+  'img/dashboard/policies',
+  'img/dashboard/import',
+  'img/dashboard/user-groups',
+  'img/dashboard/plugins',
+  'img/dashboard/soap-to-rest',
+  'img/dashboard/caching',
+  'img/dashboard/sharding',
+  'img/dashboard/dashboard-analytics',
+  'img/dashboard/webhooks',
+  'img/dashboard/data-graphs',
+  'img/dashboard/opa',
+  'img/dashboard/graphql-api',
+  'img/dashboard/streams',
+  'img/dashboard/navigation',
+  'img/dashboard/getting-started',
+  'img/ai-studio',
+  'img/tyk-cloud',
+];
 const SOURCES = new Set(['auto', 'manual', 'diagram']);
 
 const errors = [];
 if (!/^v\d+\.\d+\.\d+$/.test(manifest.version ?? '')) errors.push(`version must be a Dashboard image tag such as v5.16.0, not "${manifest.version}"`);
+for (const key of ['portal_version', 'ai_studio_version']) {
+  if (key in manifest && !/^v\d+\.\d+\.\d+$/.test(manifest[key] ?? '')) errors.push(`${key} must be an image tag such as v1.20.1, not "${manifest[key]}"`);
+}
 const listed = new Set();
 for (const e of manifest.images ?? []) {
   listed.add(e.image);
