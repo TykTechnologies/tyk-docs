@@ -1,0 +1,66 @@
+---
+title: "Protecting the Tyk Gateway from memory exhaustion caused by slow upstreams"
+description: "A Gateway can exhaust its memory when an upstream becomes slow: every waiting request is held in memory, and once the Gateway hits its memory limit it stops serving all APIs on that instance, not just the affected ones. The ticket establishes that there is no built-in Gateway-level or API-level limit on in-flight requests in Gateway 5.8.x or later, and documents the practical mitigations (API-level rate limits, enforced timeouts, circuit breakers, throttling, max_conn_time), the fixed-window rate limiter period recommendation, and the caveats of building a custom Go plugin to cap in-flight requests (per-API-definition only, shared plugin memory, one plugin driver per API, request context cancellation including WebSocket/streamed responses, analytics recording of plugin-generated 503s, and full rebuild of APIs with custom middleware on every reload including MDCB reloads, which resets circuit breakers and closes upstream connections)."
+---
+
+## Overview
+
+When an upstream service becomes slow, the Tyk Gateway holds each waiting request in memory until the upstream responds or a timeout fires. If request volume is high and the upstream response time is long, the number of waiting requests can grow until the Gateway reaches its memory limit and stops. Because the Gateway process is shared, this affects every API served by that Gateway instance, not only the API with the slow upstream.
+
+The Tyk Gateway does not provide a built-in limit on the number of in-flight requests, either for the whole Gateway or per API. This article explains how to bound the number of waiting requests using built-in settings, and the caveats of using a custom plugin if you need a hard cap.
+
+## Root cause
+
+The number of requests waiting in memory at any moment is roughly the request rate multiplied by the upstream response time. A slow upstream increases the second factor, so a rate that is normally harmless can produce a large backlog of waiting requests.
+
+A circuit breaker alone does not prevent this: a slow upstream that still returns successful responses does not trip the breaker. Throttling makes the problem worse, because over-limit requests are held in memory and retried instead of being rejected.
+
+## Built-in settings that reduce the risk
+
+No single setting caps waiting requests directly, but a rate limit and a timeout together bound the number of waiting requests to roughly rate limit x timeout.
+
+### API-level rate limits
+
+API-level (upstream) rate limits are separate from client key limits: they apply one shared limit to the API regardless of who is calling, so they can be agreed with the backend owner alone. Set the limit at a few times the API's normal peak so everyday traffic is unaffected, but a flood is rejected before it reaches the upstream. Requests over the limit receive an immediate 429 and do not accumulate in memory.
+
+If your Gateway uses the fixed-window rate limiter (`enable_fixed_window_rate_limiter`), use a short period such as 1 second. With a longer period, the whole allowance for the window can arrive at once, which defeats the purpose of bounding in-flight requests.
+
+### Enforced timeouts and `proxy_default_timeout`
+
+Lowering `proxy_default_timeout` reduces waiting requests on every API at once. Enforced timeouts (API or endpoint level) terminate slow requests earlier and turn them into 504 responses, which also allows a circuit breaker to trip on slow responses.
+
+Note the version-dependent behavior: in Gateway 5.8.x, an enforced timeout cannot be longer than `proxy_default_timeout`. This was fixed in Gateway 5.13.4 and 5.16.0, where the most specific configured timeout (endpoint, then API, then Gateway default) is applied. Check your slowest normal response times before lowering `proxy_default_timeout`, and remember that `http_server_options.write_timeout` remains an outer bound on the request lifecycle.
+
+### Circuit breakers
+
+Pair a circuit breaker with a short enforced timeout. Slow responses then become 504s, which do trip the breaker, instead of successful slow responses that leave the breaker closed.
+
+### Throttling
+
+If any keys or policies have throttling enabled (`throttle_retry_limit` above 0), disable it for APIs that must not accumulate requests. Throttling holds over-limit requests in memory and retries them, which is the opposite of the desired behavior.
+
+### `max_conn_time`
+
+If `max_conn_time` is set, set it to 0. It does not limit waiting requests; it only causes the Gateway to reopen upstream connections periodically, which adds load.
+
+## Using a custom plugin to cap in-flight requests
+
+If you need a hard cap on in-flight requests before a built-in feature is available, a custom Go plugin can count in-flight requests and return 503 above a threshold. Keep the following Gateway behaviors in mind.
+
+- There is no Gateway-level plugin option, so the plugin must be added to each API definition.
+- Every API that uses the same plugin file shares one copy of the plugin in memory, so counters are shared across those APIs.
+- An API definition can use only one plugin driver. A Go plugin cannot be added to an API that already uses Python or JavaScript middleware.
+- The `post` hook runs just before the Gateway calls the upstream, so requests waiting earlier in the chain (for example on key lookups to MDCB) are not counted.
+- The Gateway cancels the request context when the request ends, whatever the status code, and also when the client disconnects. For WebSocket and streamed responses, the context is cancelled only when the connection or stream closes, so those requests count as in-flight for their whole lifetime.
+- A 503 returned by a plugin is recorded in analytics with the API ID and status code, and looks the same as other Gateway-generated 503s such as those from an open circuit breaker.
+- On every reload, including reloads triggered by MDCB, the Gateway rebuilds every API that has custom middleware, even if nothing changed. This resets those APIs' circuit breakers and closes their upstream connections, and reloads take longer when the plugin is attached to many APIs.
+- If the plugin file cannot be loaded (for example, it is missing or built for a different Gateway version), every request to the APIs that use it fails with a 500. Test plugin loading as part of every upgrade.
+
+## Verification
+
+After applying the settings, confirm that waiting requests are bounded by checking Gateway memory usage and request latency during a load test with a deliberately slow upstream. Confirm that over-limit requests receive 429 or 503 responses immediately rather than waiting.
+
+## Applies To
+
+- Tyk Gateway 5.8.x and later. The enforced timeout behavior relative to `proxy_default_timeout` differs before and after 5.13.4 and 5.16.0.
+- Self-managed, Hybrid and Tyk Cloud deployments.
