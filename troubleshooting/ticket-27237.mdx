@@ -1,0 +1,71 @@
+---
+title: "Upgrading Across Multiple Tyk Versions"
+description: "Ticket asked which Tyk Gateway, Dashboard and Pump versions contain the fix for the compromised eMudhra intermediate certificates, then asked about the impact of upgrading directly from Gateway/Dashboard 5.0.3 (Pump 1.9.0) to 5.13.8. The resolution provided a detailed multi-version upgrade checklist: test-environment validation, backup-before-upgrade because the 5.3.0 Tyk OAS format conversion makes rollback restore-only, supported Redis/Valkey/MongoDB/PostgreSQL versions, SQLite removal, plugin rebuilds (Go 1.26, Python no longer bundled, distroless images), behaviour changes across 5.0 to 5.13 (policy/API ID character rules, TLS 1.3 default, multi-policy rate limit calculation, URL rewrite changes, dynamic mTLS, deprecated OAuth/OIDC auth methods, log format and masked auth headers), upgrade order Dashboard then Gateway then Pump, and Pump-specific changes from 1.9.0 to 1.18.0."
+---
+
+## Overview
+
+You can upgrade Tyk Gateway, Dashboard and Pump directly to a newer release without installing every intermediate version. However, when the gap spans several minor versions, the changes that affect your deployment are spread across the release notes of every version in between. Plan the upgrade as a project: review the changes, validate in a test environment, and make sure you can restore if something goes wrong.
+
+This section supplements the standard upgrade procedures and the self-managed upgrade order (Dashboard, then Gateway, then Pump).
+
+## Before You Upgrade
+
+### Review the release notes for every version in between
+
+Read the release notes for each Gateway, Dashboard and Pump version between your current version and the target version, paying particular attention to the **Breaking Changes** and **Upgrade Instructions** sections. There is no consolidated breaking-change list across versions, so the release notes are the authoritative source.
+
+### Validate in a test environment
+
+Upgrade a copy of the production environment first, with the same configuration, APIs and policies. Verify the main API flows, key and policy management in the Dashboard, and analytics before upgrading production.
+
+### Back up, because rollback may mean restoring
+
+Back up your Tyk configuration files, the Dashboard database and Redis, and export all APIs and policies with Tyk Sync before upgrading.
+
+From Tyk 5.3.0 onwards, the Dashboard converts existing Tyk OAS API definitions to a new format when it starts, and older versions cannot read that format. If you need to roll back to a pre-5.3.0 version, you must restore the API definitions from backup rather than simply redeploying the older version. Classic API definitions are not affected by this conversion. Tyk OAS definitions stored on the file system are not converted automatically and must be updated manually.
+
+## Check Your Dependencies
+
+Older environments often run database and cache versions that are no longer supported. Confirm the supported ranges for your target version before upgrading. For Tyk 5.13.x these are:
+
+- Redis 6.2 to 8.4, or Valkey 7.2 to 9.1
+- MongoDB 6.0 to 8.0
+- PostgreSQL 13 to 18
+
+SQLite is no longer supported for the Dashboard from Tyk 5.7.0 onwards, and is no longer supported as a Pump analytics store from Pump 1.12.0. If you still use SQLite, migrate to MongoDB or PostgreSQL before upgrading.
+
+## Rebuild Plugins and Check Container Images
+
+- Go plugins must be rebuilt with the plugin compiler for the target version, because the Go toolchain version changes between releases.
+- Python is no longer bundled in the Gateway Docker image from v5.3.0 onwards. If you use Python plugins, extend the image to include Python.
+- Docker images are based on distroless from v5.5.0 onwards and no longer include a shell. Check any scripts or health checks that run commands inside the container.
+
+## Behaviour Changes to Review
+
+When upgrading from an early 5.x release to a current LTS release, the following changes are the most likely to affect an existing setup. Each release note describes the change in full and, where one exists, the setting that restores the previous behaviour.
+
+- **Policy and API IDs:** IDs may only contain letters, digits and the characters `.`, `_`, `-` and `~`. Existing APIs keep running, but creating or updating a policy or API with any other character is rejected. The settings `allow_unsafe_policy_ids` and `allow_unsafe_api_ids` keep the old behaviour temporarily.
+- **TLS:** The Gateway allows TLS 1.3 by default with a minimum of TLS 1.2. To cap connections at TLS 1.2, set `http_server_options.max_version` to `771`.
+- **Rate limits with multiple policies:** From 5.4.0, the rate limit for a key with several policies is calculated differently, so some keys may get a different effective limit. Check keys that combine policies.
+- **URL rewrites:** On APIs that use both Strip Listen Path and URL Rewrite, the Gateway no longer strips the listen path from the rewrite target. When a rewrite loops to another API with `tyk://`, the original query parameters are no longer forwarded automatically.
+- **Dynamic mTLS:** For APIs using the legacy Auth Token + Dynamic mTLS method, a client must now present its certificate; the token alone is no longer enough.
+- **Authentication methods:** The dedicated External OAuth and OpenID Connect methods are deprecated. They still work, but plan a move to JWT authentication.
+- **Logs and analytics:** The Gateway log format has changed; setting `log_format` to `legacy` keeps the old format. In detailed analytics logs, the API authentication header is now masked.
+
+## Upgrade Order
+
+For self-managed deployments, upgrade the Dashboard first, then the Gateways, then Pump, and roll back in the reverse order.
+
+## Upgrading Pump
+
+Include Pump in the upgrade. Check the Pump release notes for the changes between your current and target versions. Common items to review when coming from an older release:
+
+- SQLite is no longer supported as an analytics store from 1.12.0.
+- The Pump log format changed from 1.16.0; setting `log_format` to `legacy` keeps the old format.
+- If you use the Stdout pump, newlines and tabs in the raw request and response fields are no longer escaped from 1.15.0; setting `use_legacy_payload_format` keeps the old output.
+- The `PMP_MONGO_*` environment variables are deprecated in favour of the `TYK_PMP_PUMPS_MONGO_META_*` equivalents from 1.17.0.
+
+## Applies To
+
+Self-managed Tyk Gateway, Dashboard and Pump deployments upgrading across multiple minor versions, including upgrades to the 5.13 LTS release.
