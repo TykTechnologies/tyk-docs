@@ -142,6 +142,55 @@ The API Owner can permanently remove a user from the Developer Portal as follows
 
 When an API Owner performs the delete action, both the user and their apps (and credentials) are permanently deleted.
 
+## User Groups
+
+A User Group is a named set of API Owner (admin) users. Instead of giving the same access to each admin in turn, you give it once to a group, and every member of the group gets it.
+
+### Members
+
+An admin is added to a group by hand, from the group or with `POST /portal-api/user-groups/{user_group_id}/members`. An admin who signs in through Single Sign-On is added by the SSO group mapping, not by hand. Only admin users can be members: the owner account, API Consumers and other User Groups can't join a group. Removing a member, or deleting their account, takes the group's access away from their next request.
+
+### Global Roles of a group
+
+A group can hold several Global Roles, which apply across the whole Developer Portal. They are saved as one set in the `GlobalRoleIDs` field of `PUT /portal-api/user-groups/{user_group_id}` (or `POST /portal-api/user-groups` when the group is created):
+
+- The list you send replaces the group's Global Roles. A Role the group already holds is kept.
+- A save that leaves `GlobalRoleIDs` out changes none of them, and an empty list (`[]`) removes them all.
+- Removing a Role from the group doesn't remove it from a member who also holds it directly or through another group.
+- The whole list is refused, and nothing is saved, when it names the same Role twice (`409 access_entry_exists`), a Role that applies only to Workspaces (`422`, `scoped_role_requires_workspace`), or an ID that is not a Role (`422`, `invalid_field`).
+- `GET /portal-api/user-groups/{user_group_id}` shows the group's `GlobalRoleIDs`.
+
+### Workspace Roles of a group
+
+A group's Roles on one Workspace are given on that Workspace's access list, with the group as the principal:
+
+```
+POST /portal-api/workspaces/{workspace_id}/access
+{"Principal": {"Type": "user_group", "ID": <user_group_id>}, "RoleID": <role_id>}
+```
+
+They are removed with `DELETE /portal-api/workspaces/{workspace_id}/access/{entry_id}`. A group can hold several Roles on the same Workspace, but not the same Role twice (`409 access_entry_exists`), and a Global Role can't be given on a Workspace (`422`, `global_role_not_allowed_on_workspace`). A member keeps every Role they hold on a Workspace, directly and through their groups, and for each permission the highest level wins.
+
+### Who can change a group's Roles
+
+Every check runs on the server, whichever client sends the request:
+
+- Giving a group Global Roles needs write access on User Groups (the `user_groups` permission). Without it the request is refused with `403 no_capability`, and nothing changes.
+- A member of a group can't use it to raise their own levels: giving the group a Role with a level above the caller's own is refused with `403 self_escalation`, listing the permissions it would raise. An admin who isn't a member of the group isn't limited this way.
+- A Super Admin can give a group any Role.
+
+### Activating and deactivating members
+
+A change to a group's Roles can change whether its members can log in. An admin whose only reason to be inactive was having no Role becomes active when the group gives them one. A member left with no Role at all becomes inactive. The save's answer lists them in `ActivatedUserIDs` and `DeactivatedUserIDs`. An admin you deactivated by hand stays inactive until you activate them.
+
+### Deleting a group
+
+A group that still holds a Role on a Workspace can't be deleted. The request is refused with `409 delete_blocked` and nothing changes. The answer names the Workspaces you can see (`WorkspaceIDs` and `Workspaces`) and counts the others (`HiddenWorkspaceCount`). In the Admin Portal, a dialog lists them. Remove the group's access on each of those Workspaces, then delete the group.
+
+A group with no Workspace Roles is deleted together with its memberships and its Global Roles, and its members are activated or deactivated as above.
+
+A Role held as a group's Global Role can't be deleted (`409 delete_blocked`) or changed to apply only to Workspaces (`422 role_held_as_global_role`). Both refusals name the groups that hold it.
+
 ## Security Implications
 
 Given that all API Owners have full administrative access, it's especially important to:
