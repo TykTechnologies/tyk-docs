@@ -1,0 +1,157 @@
+---
+title: "Tyk component dependencies, failure behaviour and recovery for self-managed deployments"
+description: "A support ticket asked for vendor-confirmed behaviour of a self-managed Tyk deployment (Gateway, Dashboard, Pump, Redis, MongoDB) during component outages, plus backup/recovery guidance and analytics-loss impact. The reply produced a detailed, authoritative failure-scenario matrix: the Gateway never connects to MongoDB and holds API/policy configuration in memory only; a running Gateway keeps serving through Dashboard/MongoDB outages with no time limit, but a Gateway that restarts during an outage serves 404 until the Dashboard and MongoDB return; Redis is a database rather than a cache, so a Redis outage stops key-based auth within ~10 seconds while keyless APIs and JWT-with-JWKS keep working; certificates live only in Redis; analytics are best-effort and lost when Redis, Pump or MongoDB is unavailable; plus a backup/restore runbook and Redis persistence recommendations. None of this is documented in tyk-docs today."
+---
+
+## Overview
+
+This page describes how a self-managed Tyk deployment (Tyk Gateway, Tyk Dashboard, Tyk Pump, Redis and MongoDB) behaves when one of its dependencies becomes unavailable, and how to back up and recover the deployment.
+
+Use it to plan resilience, health checks and disaster recovery. If you need Gateways to keep serving and to restart safely during a control-plane outage, consider Tyk MDCB (Multi Data Centre Bridge), which lets data-plane Gateways keep a local copy of their configuration and keys.
+
+## Component dependencies at a glance
+
+- **Tyk Gateway never connects to MongoDB.** It loads API definitions and policies from the Tyk Dashboard and holds them **in memory only**.
+- **A running Gateway keeps serving through a Dashboard or MongoDB outage** for as long as it keeps running. There is no time-based cut-off, but a restart ends it.
+- **A Gateway that restarts during an outage loses all of its configuration.** It serves no APIs (404) until the Dashboard, MongoDB and Redis are all available again. This applies to any Gateway that starts during an outage: crashes, deployments, autoscaling, node maintenance or a failed liveness probe.
+- **Redis is a database, not a cache.** It holds API keys, OAuth clients and tokens, certificates, quotas and pending analytics. None of this is stored in MongoDB, so Redis needs high availability and backups.
+- **Analytics are best-effort.** Analytics generated while Redis, Pump or MongoDB is unavailable are lost.
+
+## Failure scenarios
+
+| # | Unavailable | Gateways that stay running | A Gateway that restarts (or starts) during the outage | Live traffic affected? | How long can traffic continue? |
+|---|---|---|---|---|---|
+| 1 | Dashboard + MongoDB | Keep serving all APIs. No configuration changes possible. Analytics for the period are lost. | Loses all configuration and serves no APIs (404) until the Dashboard and MongoDB are both back. | Running: no. Restarted: yes. | Until the Gateway restarts (no time-based limit) |
+| 2 | MongoDB | As 1. | Serves no APIs until MongoDB is back. | Running: no. Restarted: yes. | Until the Gateway restarts (no time-based limit) |
+| 3 | MongoDB (Gateway restart) | n/a | Serves no APIs until MongoDB is back. | Yes, on that Gateway | None until MongoDB is restored |
+| 4 | MongoDB (Dashboard running) | Unaffected. The Dashboard stays up but is effectively unusable: login, API/policy/key management, analytics and portal fail. | Serves no APIs until MongoDB is back. | Running: no. Restarted: yes. | Until the Gateway restarts (no time-based limit) |
+| 5 | Dashboard | Keep serving all APIs and keys stay valid. | Serves no APIs until the Dashboard is back, then recovers automatically. | Running: no. Restarted: yes. | Until the Gateway restarts (no time-based limit) |
+| 6 | Redis | Keyless APIs keep working, and so does JWT validated against a central secret/JWKS. Key-based authentication (API keys, Basic Auth, OAuth, HMAC) works for up to 10 seconds from cache, then fails. Quotas and Redis-based rate limits are not enforced (requests are allowed). Analytics are lost. | Serves no APIs at all, not even keyless ones, because it cannot register with the Dashboard. Recovers automatically when Redis is back. | Yes | Running, key-based auth: up to 10 seconds. Restarted: none. |
+| 7 | Redis (Gateway restart) | n/a | As the restart case in 6. | Yes, on that Gateway | None until Redis is restored |
+| 8 | Redis + MongoDB | As 6. No configuration changes possible. | Serves no APIs until both are back. | Yes | As 6 |
+| 9 | Dashboard + Redis + MongoDB | As 6. | Serves no APIs until all three are back. | Yes | As 6 |
+| 10 | Pump | No traffic impact. Analytics wait in Redis for up to 60 seconds (`storage_expiration_time`) and are then discarded, so a longer Pump outage loses analytics. | Starts and serves normally; the Gateway does not need Pump. | No | No limit |
+| 11 | MongoDB (Pump running) | No traffic impact. Pump cannot write, and analytics for the period are lost (no retry). | Serves no APIs until MongoDB is back (as 2). | Running: no. Restarted: yes. | Until the Gateway restarts (no time-based limit) |
+| 12 | MongoDB; one Gateway restarted | Unaffected. | The restarted Gateway serves no APIs until MongoDB is back. It should be taken out of rotation by a readiness probe. | Only the restarted Gateway | Running Gateways: until they restart |
+| 13 | Whole MongoDB cluster | As 2, 4 and 11 combined. | Serves no APIs until MongoDB is back. The Dashboard and Pump cannot restart either. | Running: no. Restarted: yes. | Until the Gateway restarts (no time-based limit) |
+| 14 | Whole Redis cluster | As 6. Dashboard logins and Dashboard API keys also stop working. | As 6. | Yes | As 6 |
+| 15 | Redis data lost (Redis up but empty) | APIs stay loaded, but all keys and certificates are gone, so authenticated traffic fails until Redis is restored from backup. | Loads APIs once the Dashboard has been restarted. Keys and certificates remain missing until the restore. | Yes | Until Redis is restored |
+| 16 | MongoDB data lost | Unaffected, provided the Dashboard is kept stopped until the restore is complete. | Serves no APIs until MongoDB is restored and the Dashboard is running again, then needs a reload. | Running: no. Restarted: yes. | Until the Gateway restarts (no time-based limit) |
+| 17 | MongoDB (Dashboard restarts) | Unaffected. The Dashboard does not start until MongoDB is reachable. | Serves no APIs until MongoDB is back and the Dashboard has started. | Running: no. Restarted: yes. | Until the Gateway restarts (no time-based limit) |
+
+On Gateway 5.0.12, a Gateway that starts while MongoDB is unavailable does not retry. It stays empty even after MongoDB returns, until it is reloaded (`GET /tyk/reload/group` on any Gateway) or restarted. Automatic retry is available from Gateway 5.8.14 (LTS) and 5.13.
+
+## Redis outage behaviour by authentication method
+
+When Redis becomes unavailable while the Gateway is already running:
+
+- **API keys, Basic Auth, OAuth2 and HMAC:** the Gateway caches each session in memory for up to 10 seconds after it was last read from Redis. Once that expires, requests with that key are rejected until Redis returns. The cache period is fixed and cannot be extended.
+- **Certificate-based authentication:** fails immediately. The certificate is read from Redis on every request.
+- **Quotas:** counters are held only in Redis. On Gateway 5.0.12, quota checks are skipped while Redis is unavailable, so requests that still authenticate are allowed and are not counted.
+- **Rate limiting:** the Redis-based limiters (sentinel and rolling window) also let requests through. The default limiter continues per node.
+- **Analytics:** records are dropped.
+- **Keeps working:** keyless APIs, JWT with a central secret/JWKS, custom auth plugins, routing and transformations.
+- **Recovery:** automatic when Redis returns; no restart is needed.
+
+## Certificates and Redis
+
+- **Storage:** uploaded certificates and their private keys (encrypted) are stored only in Redis. The Gateway caches each one in memory for 5 minutes; the cache is lost on restart.
+- **Upstream mTLS during a Redis outage:** existing and new upstream connections keep using the certificate already loaded. The exception is an API reload during the outage: new connections may then go out without a client certificate until Redis returns.
+- **Recommendation:** reference upstream and Gateway TLS certificates by file path (for example, mounted secrets). File-based certificates do not depend on Redis at all.
+
+## Analytics behaviour during outages
+
+Analytics never affect API traffic, but they are best-effort: there is no replay. Analytics are lost when:
+
+- **Redis is unavailable:** the Gateway drops records it cannot write.
+- **Pump is down for more than 60 seconds:** records waiting in Redis are discarded after `storage_expiration_time` (default 60 seconds). You can raise this to cover longer Pump outages, at the cost of Redis memory. Do not set it to `-1`: Redis would grow without limit and could run out of memory, affecting traffic.
+- **MongoDB is unavailable:** Pump drops records it cannot write (no retry). If you need a copy, Pump can send to more than one destination (for example Kafka or Splunk) independently.
+- **A Gateway restarts:** records still in its small in-memory buffer may be lost.
+- **MongoDB data is lost:** analytics history is only as complete as your MongoDB backups.
+
+## Health checks for liveness and readiness
+
+| Check | Behaviour | Recommended use |
+|---|---|---|
+| Gateway `/hello` | Always HTTP 200. Component status (Redis, Dashboard) is reported in the response body only. | **Liveness** |
+| A small keyless health API on the Gateway (for example, a mock response) | Returns 404 until the Gateway has loaded its APIs. Keeps working during a Redis outage. | **Readiness** / load balancer |
+| Dashboard `/hello`, Pump health | Always HTTP 200; they do not reflect MongoDB. | Monitor MongoDB and Redis directly |
+
+- Gateway 5.0.12 has no dedicated readiness endpoint; `/ready` was added in 5.9. If `/hello` is used for readiness, a Gateway that restarts during an outage still receives traffic and returns 404s. The keyless health API above avoids this.
+- Do not use the health API (or anything else that depends on the Dashboard, MongoDB or Redis) for liveness. The orchestrator would restart Gateways during an outage and wipe their configuration.
+- During a dependency outage, freeze deployments and pause autoscaling and node maintenance, so Gateways are not restarted unnecessarily.
+
+## Backup and recovery
+
+Apart from their configuration files, the Tyk components (Gateway, Dashboard and Pump) hold no data of their own. Everything else is in Redis and MongoDB.
+
+### What to back up
+
+- **Tyk configuration files and secrets** (`tyk.conf`, `tyk_analytics.conf`, `pump.conf`, TLS files and custom Go plugins), on every change. Restored data can only be read with the same `secret`, `private_certificate_encoding_secret` and key hashing settings.
+- **MongoDB:** APIs, policies, organisations, Dashboard users, developer portal content and licence.
+- **Redis:** API keys, OAuth clients and tokens, certificates, and Dashboard users' API keys. None of this is stored in MongoDB.
+
+Take the Redis and MongoDB backups at around the same time, as they refer to each other.
+
+### MongoDB
+
+- `mongodump` creates a backup of a database. Run it against the Tyk database (`tyk_analytics` by default). The traffic analytics collections can be excluded to keep the backup small.
+- `mongorestore` restores a backup taken with `mongodump`. Run it with the Dashboard stopped.
+
+### Redis
+
+- `BGSAVE` writes a snapshot of a Redis node to its `.rdb` file in the background; you then copy the file off the host.
+- `redis-cli --rdb` takes the same snapshot remotely and saves the `.rdb` file directly on the backup host.
+- Run either on every Redis Cluster primary, as each node holds only its own share of the keys.
+- **Restore:** stop Redis, put each node's own `.rdb` file back in its data directory as `dump.rdb` (keeping its `nodes.conf`), and start Redis. Keep AOF disabled while the snapshot loads: when AOF is enabled, Redis loads the AOF file instead of the `.rdb` file. Re-enable it afterwards.
+
+### Recovery order
+
+1. Restore MongoDB, keeping the Dashboard stopped.
+2. Restore Redis.
+3. Start the Dashboard, then the Gateways, then Pump.
+4. Reload the Gateways (`GET /tyk/reload/group`).
+5. Check that APIs, keys and Dashboard login work.
+
+### Redis recovery checks
+
+- Restore from backup (all shards on Redis Cluster), keeping the same `secret`, `private_certificate_encoding_secret` and `hash_keys` settings.
+- Restart the Dashboard before any Gateway. Running Gateways reconnect on their own.
+- Note what a point-in-time restore does: keys created after the backup are lost, keys revoked after it become valid again, and quotas revert to their backup-time values.
+- Check that every Gateway is serving its APIs, sample keys work, certificates are listed (`GET /tyk/certs`), and Dashboard login works.
+
+### MongoDB recovery
+
+1. Keep the Dashboard stopped and avoid restarting Gateways during the restore. An empty database can make Gateways load an empty API list.
+2. Restore with MongoDB tooling (`mongodump`/`mongorestore` or snapshots). `tyk-sync dump` is a useful extra backup of APIs and policies.
+3. Start the Dashboard, then reload the Gateways (`GET /tyk/reload/group`).
+
+The Dashboard and Pump reconnect to MongoDB automatically.
+
+## Redis persistence recommendations
+
+Because Tyk writes to Redis constantly, a 60-second RDB schedule means a full snapshot about every minute. Each snapshot causes a short latency spike, can briefly need up to about twice the memory, and rewrites the whole dataset to disk. We recommend:
+
+- AOF with `appendfsync everysec` (at most about 1 second of data loss), plus RDB snapshots every 15-60 minutes for off-host backups
+- at least one replica per Redis Cluster primary, on separate hosts
+- `maxmemory-policy noeviction`, so keys are never silently evicted
+- a separate Redis for analytics (`enable_separate_analytics_store`), to remove most of the write load from the Redis that holds keys
+
+## Redis Cluster and MongoDB replica set considerations
+
+**Redis Cluster:**
+
+- Give every primary at least one replica on a different host. When a primary fails, Redis Cluster promotes its replica after `cluster-node-timeout` (default 15 seconds). Until the promotion completes, expect the Redis outage behaviour described above.
+- If a shard loses its primary and all of its replicas, all Gateway traffic is affected, not only the keys stored on that shard: by default, Redis Cluster stops serving when any part of the keyspace is uncovered, and the Gateway's Redis health check writes a test key to a random shard every second, so it will intermittently mark Redis as unavailable and trigger repeated API reloads.
+- Enable `analytics_config.enable_multiple_analytics_keys`, so analytics are spread across shards instead of all landing on one.
+
+**MongoDB replica set:**
+
+- **Elections:** the Gateway is not affected by an election. During one (typically around 10-12 seconds), Dashboard operations fail briefly and Pump drops analytics for that window. Both reconnect automatically, provided their connection strings list all replica set members.
+- **Arbiter placement:** do not co-locate an arbiter with the Dashboard host. One host failure then takes out both the Dashboard and the arbiter's vote, leaving a primary + secondary + arbiter set with no fault tolerance. Move the arbiter to a separate host and failure domain, or preferably replace it with a third data-bearing member (primary + two secondaries).
+
+## Applies To
+
+- Self-managed Tyk deployments (Gateway, Dashboard, Pump, Redis, MongoDB)
+- Behaviour described for Gateway 5.0.12; automatic retry after a MongoDB outage at Gateway startup is available from 5.8.14 (LTS) and 5.13, and the `/ready` endpoint from 5.9
+- For multi-data-centre resilience, see Tyk MDCB
