@@ -764,3 +764,47 @@ curl --cert client_cert.pem --key client_key.pem https://localhost:8181
 </Accordion>
 
 </AccordionGroup> 
+
+
+## Server Certificate Selection for Shared Custom Domains
+
+## Server Certificate Selection for Shared Custom Domains
+
+When several APIs on the same Gateway listener reference certificates that cover the same hostname, the certificate the Gateway serves is determined by API load order. This section explains how the Gateway resolves the certificate, how the selection is cached, and what is not checked.
+
+### How the Gateway resolves a server certificate
+
+1. On the first TLS handshake for a hostname (SNI), the Gateway builds the TLS settings for that hostname from the loaded APIs and caches them in memory for 60 seconds.
+2. The settings start with any gateway-level certificates configured in `http_server_options.ssl_certificates`.
+3. The Gateway then walks the loaded APIs on that listener in load order. For each API with custom-domain certificates, it overwrites the hostname-to-certificate entry for every name the certificate covers.
+4. The last API in load order that carries a certificate covering the hostname decides which certificate is served. Per-API certificates always override gateway-level certificates.
+5. Matching is by the names in the certificate (SAN), not by the API's configured custom domain. Any API on that listener whose certificate covers the hostname takes part in the selection.
+
+Load order follows the order in which APIs are delivered to the Gateway. Newly created APIs typically appear last, so adding an API that references an older certificate can change the certificate served for a hostname shared with other APIs.
+
+### Caching and reloads
+
+The per-hostname TLS settings are held in memory in each Gateway process, not in Redis. Redis stores certificate contents by ID only. Every API reload clears the TLS cache, so a change takes effect on the next handshake after a reload.
+
+### Expiry is not checked at selection time
+
+The Gateway does not check certificate expiry when selecting or serving a server certificate, and neither does the Go TLS library. Expiry is validated only when a certificate is uploaded, which is why an expired certificate cannot be re-uploaded.
+
+The certificate expiry monitor (`security.certificate_expiry_monitor`) covers client (mTLS) and upstream certificates only. It does not generate `CertificateExpiringSoon` or `CertificateExpired` events for custom-domain server certificates.
+
+### Avoiding conflicting certificates for a shared hostname
+
+- Use a single certificate for a hostname shared by many APIs. Prefer a gateway-level certificate in `http_server_options.ssl_certificates` and remove per-API certificates for that hostname, because per-API certificates always override gateway-level ones.
+- Gateway-level certificates are loaded only when the Gateway starts, so rotating them requires a rolling restart of the Gateway.
+- Before deleting an old certificate, confirm that no API definition still references its certificate ID. Check the Dashboard's 'APIs using this certificate' view, which includes custom-domain usage, and search the full JSON of all API definitions for the old ID.
+- After deleting a certificate, verify the served certificate on each hostname with `openssl s_client -connect <host>:443 -servername <host>`.
+
+### Dashboard certificate dependency actions
+
+The legacy certificate dependency check and the 'delete certificate dependencies' action cover client and upstream certificate usage. They do not report custom-domain (server) certificate usage. The 'APIs using this certificate' view includes custom-domain usage.
+
+In Dashboard versions before the fix for this behaviour, 'delete certificate dependencies' removed the certificate only from the classic certificate fields and not from the OAS document. A later save or redeploy of the API definition could regenerate the classic field from the OAS document and reintroduce the reference. After running a dependency delete, search the full JSON of all API definitions for the deleted certificate ID.
+
+### Applies To
+
+Tyk Gateway 5.13.x and later. The certificate selection behaviour is the same across current Gateway versions.
