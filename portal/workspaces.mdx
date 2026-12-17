@@ -1,0 +1,98 @@
+---
+title: "Workspaces"
+sidebarTitle: "Workspaces"
+description: "Delete a Workspace in the Tyk Developer Portal, and move its Assets to another Workspace first or in the same step."
+keywords: "Developer Portal, Workspaces, RBAC, Owners, Assets, Move all, force delete"
+---
+
+A Workspace is a named set of Assets with a list of the admin users and User Groups that hold a Role on it. The Assets are Products, Plans, Catalogues, OAuth 2.0 Providers and Webhooks. Each Asset belongs to one Workspace. The **Default workspace** always exists and can't be deleted.
+
+You are an Owner of a Workspace when one of your Roles on it has the `workspaces` permission at `write`. Super Admins can manage every Workspace.
+
+## Deleting a Workspace
+
+Owners and Super Admins can delete a Workspace. The Portal deletes only an empty Workspace. It refuses the delete, and changes nothing, in these cases:
+
+- Other admin users or User Groups have access to the Workspace. Remove their Role assignments first. Your own Role assignment does not block the delete.
+- The Workspace owns Assets. Move them to another Workspace first, or move them to the Default workspace when you delete.
+
+### Delete a Workspace That Owns Assets
+
+1. Go to **Users & Permissions › Workspaces**.
+2. Open the row menu (**⋮**) of the Workspace, and click **Delete**.
+3. Click **Delete workspace** to confirm. A dialog shows how many Assets of each type the Workspace owns. It leaves out a type that the Workspace does not own.
+4. Click the button that the dialog offers. The button depends on your access and on the Role assignments that remain:
+
+| You Can Manage the Default Workspace | Other Role Assignments Remain | Button | Result |
+| --- | --- | --- | --- |
+| Yes | No | **Move all to Default and delete** | The Portal moves every Asset to the Default workspace and deletes the Workspace in one step. |
+| Yes | Yes | **Move all to Default** | The Portal moves every Asset and keeps the Workspace. Remove the Role assignments, then delete it. |
+| No | Yes or no | None | Move the Assets to another Workspace that you own, then delete the Workspace. |
+
+Super Admins can always manage the Default workspace. If a move fails, the Portal moves nothing and keeps the Workspace.
+
+<Warning>
+When you move Assets to a different Workspace, users can lose access to them. Access to an Asset comes from the Roles on the Workspace that owns it.
+</Warning>
+
+### Delete a Workspace with the Admin API
+
+`DELETE /portal-api/workspaces/{workspace_id}` deletes an empty Workspace. For a Workspace that owns Assets, the response is `409` with the code `delete_blocked`. `Reasons` contains `has_assets`, and the response counts each type of Asset:
+
+```json
+{
+  "Status": 409,
+  "Error": "delete_blocked",
+  "Message": "this workspace owns 3 products; move them to another workspace first",
+  "Reasons": ["has_assets"],
+  "WorkspaceName": "Payments",
+  "ProductCount": 3,
+  "PlanCount": 0,
+  "CatalogueCount": 0,
+  "OAuthProviderCount": 0,
+  "WebhookCount": 0
+}
+```
+
+To move the Assets to the Default workspace and delete the Workspace in one request, add `force=true`:
+
+```bash
+curl -X DELETE "https://portal.example.com/portal-api/workspaces/5?force=true" \
+  -H "Authorization: <admin-api-token>"
+```
+
+- `force=true` needs the `workspaces` permission at `write` on the Default workspace too. Without it, the response is `403` with the code `not_workspace_owner`, and nothing moves.
+- `force=true` does not remove Role assignments. If other admin users or User Groups have access, the response is `409` with `has_access_entries` in `Reasons`, and nothing moves.
+
+## Moving All the Assets of a Workspace
+
+`POST /portal-api/workspaces/{workspace_id}/assets/move` moves every Asset of a Workspace to the Workspace in the request body:
+
+```bash
+curl -X POST "https://portal.example.com/portal-api/workspaces/5/assets/move" \
+  -H "Authorization: <admin-api-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"WorkspaceID": 1}'
+```
+
+The response counts what moved:
+
+```json
+{
+  "ProductCount": 3,
+  "PlanCount": 0,
+  "CatalogueCount": 0,
+  "OAuthProviderCount": 0,
+  "WebhookCount": 0
+}
+```
+
+You need the `workspaces` permission at `write` on both Workspaces. The Portal moves all the Assets or none of them.
+
+| Status | Code | Reason |
+| --- | --- | --- |
+| `403` | `not_workspace_owner` | You can read the source Workspace, but you are not an Owner of it. |
+| `404` | `not_found` | The source Workspace does not exist, or none of your Roles on it has `workspaces` at `read` or `write`. |
+| `409` | `conflicting_change` | Another change happened at the same time. Send the request again. |
+| `422` | `invalid_target_workspace` | The target Workspace does not exist, or you do not have `write` on it. The response is the same in both cases. |
+| `422` | `validation_failed` | `WorkspaceID` is missing or is not a positive integer, or the body has another field. |
