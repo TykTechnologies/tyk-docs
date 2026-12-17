@@ -13,51 +13,57 @@ sidebarTitle: "OAuth 2.0"
 
 ## Upstream OAuth 2.0
 
-OAuth 2.0 is an open standard authorization protocol that allows services to provide delegated and regulated access to their APIs; critically the user credentials are not shared with the upstream service, instead the client authenticates with a separate Authentication Server which issues a time-limited token that the client can then present to the upstream (Resource Server). The upstream service validates the token against the Authentication Server before granting access to the client.
+OAuth 2.0 is an open standard authorization protocol that lets services provide delegated and regulated access to their APIs. The client authenticates with a separate Authentication Server, which issues a time-limited token. The client presents the token to the upstream (Resource Server), which validates it against the Authentication Server before it grants access. The upstream service never receives the user credentials.
 
-The Authentication Server (auth server) has the concept of an OAuth Client - this is equivalent to the client's account on the auth server. There are different ways that a client can authenticate with the auth server, each with their own advantages and disadvantages for different use cases.
+If OAuth 2.0 protects your **upstream service**, Tyk must obtain a valid access token from an auth server. Tyk provides the token in the request to the upstream service. A trusted third party Identity Provider (IdP), such as Okta or Auth0, often manages the auth server.
 
-The auth server is often managed by a trusted third party Identity Provider (IdP) such as Okta or Auth0.
+<Note>
+  Tyk supports two methods for authenticating **API clients** with the **Gateway** using OAuth 2.0. You can use Tyk's [built-in auth server functionality](/api-management/authentication/oauth-2). Alternatively, you can obtain the access token from an [External IdP](/api-management/authentication/oauth2-authentication).
+</Note>
 
-Tyk supports OAuth 2.0 as a method for authenticating **clients** with the **Gateway** - you can use Tyk's own auth server functionality via the [Tyk OAuth 2.0](/api-management/authentication/oauth-2) auth method or obtain the access token via a third party auth server and use the [JWT Auth](/basic-config-and-security/security/authentication-authorization/json-web-tokens) method.
+The Authentication Server (auth server) has the concept of an OAuth Client. This is equivalent to the client's account on the auth server. A client can authenticate with the auth server in different ways, called **OAuth grant types**. Each grant type has its own advantages and disadvantages for different use cases.
 
-If your **upstream service** is protected using OAuth 2.0 then similarly, Tyk will need to obtain a valid access token to provide in the request to the upstream.
-
-Tyk supports two different OAuth grant types for connecting to upstream services:
+Tyk supports three different OAuth grant types for connecting to upstream services:
 - [Client credentials](#oauth-client-credentials)
+- [JWT bearer](#oauth-jwt-bearer)
 - [Resource owner password credentials](#oauth-resource-owner-password-credentials)
 
-#### OAuth client credentials
+You select which grant type to use and provide the required credentials in the API definition. To restrict who can see the credentials, store them in a [key-value store](/tyk-self-managed/install). Include only references in the API definition.
 
-The client credentials grant relies upon the client providing an id and secret (the *client credentials*) to the auth server. These are checked against the list of OAuth Clients that it holds and, if there is a match, it will issue an access token that instructs the Resource Server which resources that client is authorized to access. For details on configuring Tyk to use Upstream Client Credentials see [below](#configuring-upstream-oauth-20-client-credentials-in-the-tyk-oas-api-definition).
+<Note>
+Any error in the communication with the OAuth server generates an `UpstreamOAuthError` event. You can use this event to trigger an event handler. For example, a [webhook](/api-management/gateway-events#event-handling-with-webhooks) can alert the system administrator of the issue.
+</Note>
 
-#### OAuth resource owner password credentials
+### Auth Server Metadata
 
-The resource owner password credentials grant (also known simply as **Password Grant**) is a flow where the client must provide both their own credentials (client Id and secret) and a username and password identifying the resource owner to the auth server to obtain an access token. Thus the (upstream) resource owner must share credentials directly with the client. This method is considered unsafe and is prohibited in the [OAuth 2.0 Security Best Practice](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics-13#section-3.4") but is supported by Tyk for use with legacy upstream services. For details on configuring Tyk to use Upstream Password Grant see [below](#configuring-upstream-oauth-20-password-grant-in-the-tyk-oas-api-definition).
+With the [client credentials](#oauth-client-credentials) and [resource owner password credentials](#oauth-resource-owner-password-credentials) grants, some auth servers will return *additional metadata* with the access token. Tyk can accommodate this using the optional `extraMetadata` field in the API definition.
 
-### How to use Upstream OAuth 2.0 for Authentication
+Tyk parses the auth server response for any fields listed in `extraMetadata`. Tyk saves matches to the [request context](/api-management/traffic-transformation/request-context-variables), where other middleware can access them.
 
-If your upstream service requires that Tyk authenticates via an OAuth auth server, you will first need to obtain credentials for the OAuth Client created in the auth server. You select which grant type to use and provide the required credentials in the API definition.
+For example, the upstream server URL that Tyk must address with the token can vary per client. The auth server provides this URL in the additional metadata with the token. Tyk stores it in the request context. The URL rewrite middleware can then use it to [transform the upstream target URL](/transform-traffic/url-rewriting).
 
-To enhance security by restricting visibility of the credentials, these can be stored in a [key-value store](/tyk-self-managed/install), with only references included in the API definition.
+### Authentication Method
 
-Some auth servers will return *additional metadata* with the access token (for example, the URL of the upstream server that should be addressed using the token if this can vary per client). Tyk can accommodate this using the optional `extraMetadata` field in the API definition. The response from the auth server will be parsed for any fields defined in `extraMetadata`; any matches will be saved to the request context where they can be accessed from other middleware (for our example, the URL rewrite middleware could be used to [transform the upstream target URL](/transform-traffic/url-rewriting)).
+The [client credentials](#oauth-client-credentials) and [resource owner password credentials](#oauth-resource-owner-password-credentials) grants require Tyk to authenticate with the auth server. Tyk uses its client ID and client secret when it requests a token. The OAuth standard allows two ways to send them: HTTP Basic Authentication in the request header, or form fields in the request body. Different auth servers accept different methods.
 
-#### Authentication Method
+By default, Tyk tries the header first. If the auth server rejects it, Tyk retries with the credentials in the body. This is standards-compliant. An auth server that accepts only body credentials rejects the first attempt of every token request. This produces avoidable `400 Bad Request` errors in your logs and monitoring.
 
-When Tyk requests a token from the auth server, it must authenticate itself using its client ID and client secret. The OAuth standard allows these credentials to be sent either as HTTP Basic Authentication in the request header, or as form fields in the request body; different auth servers accept different methods.
+If you know which method your auth server expects, set the optional `method` field to `client_secret_basic` (header only) or `client_secret_post` (body only). Tyk then sends a single, correct request. Leave `method` unset to keep the default automatic behavior.
 
-By default, Tyk tries the header first and, if the auth server rejects it, retries with the credentials in the body - this is standards-compliant, but for an auth server that only accepts body credentials, it means every token request needlessly fails once before succeeding, producing avoidable `400 Bad Request` errors in your logs and monitoring.
+## OAuth Client Credentials
 
-If you know which method your auth server expects, set the optional `method` field to `client_secret_basic` (header only) or `client_secret_post` (body only) so Tyk sends a single, correct request. Leave `method` unset to keep the default automatic behavior.
+In the client credentials grant, the client sends an id and secret (the *client credentials*) to the auth server. The auth server checks them against the OAuth Clients that it holds. If there is a match, it issues an access token. The token tells the Resource Server (the upstream service) which resources the client (Tyk) can access.
 
-#### Configuring Upstream OAuth 2.0 Client Credentials in the Tyk OAS API definition
+When a request is made to the API:
 
-Upstream Authentication is configured per-API in the Tyk extension (`x-tyk-api-gateway`) within the Tyk OAS API definition by adding the `authentication` section within the `upstream` section.
+1. Tyk sends the client ID and secret to `tokenUrl` on the *auth server*, with any `scopes` you configured. Tyk sends the credentials in the request header or body according to `method`, as described in [Authentication Method](#authentication-method).
+2. The *auth server* returns an access token.
+3. Tyk saves any fields named in `extraMetadata` from the response to the [request context](/api-management/traffic-transformation/request-context-variables), where other middleware can access them. For example, a field named `instance_url` is available to other middleware as `$tyk_context.instance_url`.
+4. Tyk proxies the request to the upstream service. It sends the access token in the `Authorization` header, or in the custom header you configured.
 
-Set `upstream.authentication.enabled` to `true` to enable upstream authentication.
+### Configure in the API Definition
 
-For OAuth 2.0 Client Credentials, you will need to add the `oauth` section within `upstream.authentication`:
+Add the `oauth` section within `upstream.authentication` in the Tyk extension (`x-tyk-api-gateway`) of the Tyk OAS API definition:
 
 ```json expandable
 "oauth": {
@@ -91,104 +97,123 @@ For OAuth 2.0 Client Credentials, you will need to add the `oauth` section withi
 | `clientCredentials.header.enabled` | Set to `true` if your upstream expects the credentials to be in a custom header. Otherwise, omit to use the `Authorization` header. |
 | `clientCredentials.header.name` | The custom header to use, if `header.enabled` is `true`. |
 
-Note that if you use the [Tyk API Designer](/api-management/upstream-authentication/basic-auth#configuring-upstream-basic-auth-using-the-api-designer) in Tyk Dashboard it will always configure the `header` parameter - even if you are using the default `Authorization` value.
+### Configure in the API Designer
 
-For example:
+Configure Upstream Authentication on the **Settings** tab of the Tyk OAS API Designer, in the **Upstream** section.
 
-```json {hl_lines=["43-63"],linenos=true, linenostart=1}
-{
-    "info": {
-        "title": "example-upstream-client-credentials",
-        "version": "1.0.0"
-    },
-    "openapi": "3.0.3",
-    "servers": [
-        {
-            "url": "http://localhost:8181/example-upstream-client-credentials/"
-        }
-    ],
-    "security": [],
-    "paths": {
-        "/anything": {
-            "get": {
-                "operationId": "anythingget",
-                "responses": {
-                    "200": {
-                        "description": ""
-                    }
-                }
-            }
-        }
-    },
-    "components": {
-    "securitySchemes": {}
-    },
-    "x-tyk-api-gateway": {
-        "info": {
-            "name": "example-upstream-client-credentials",
-            "state": {
-                "active": true
-            }
-        },
-        "server": {
-            "listenPath": {
-                "strip": true,
-                "value": "/example-upstream-client-credentials/"
-            }
-        },
-        "upstream": {
-            "url": "https://httpbin.org/",
-            "authentication": {
-                "enabled": true,
-                "oauth": {
-                    "enabled": true,
-                    "allowedAuthorizeTypes": [
-                        "clientCredentials"
-                    ],
-                    "clientCredentials": {
-                        "header": {
-                            "enabled": true,
-                            "name": "Authorization"
-                        },
-                        "tokenUrl": "http://<my-auth-server>/token",
-                        "clientId": "client123",
-                        "clientSecret": "secret123",
-                        "method": "client_secret_post",
-                        "scopes": ["scope1"],
-                        "extraMetadata": ["instance_url"]
-                    }
-                }
-            }
+Select **OAuth** from the **Authentication Method** drop-down. Enter the header name and the token URL of the authorization server. Select **Client Credentials** to show the fields for the credentials that Tyk sends to the auth server.
+
+Use the **Client authentication method** drop-down to control how Tyk sends the client ID and secret to the auth server:
+
+- **Header then body** (the default): Tyk tries the header first and falls back to the body
+- **Header**: HTTP Basic Authentication only
+- **Body**: form fields only
+
+Leave the default unless you know which method your auth server requires.
+
+<img src="/img/dashboard/api-designer/upstream-oauth-client-credentials.png" alt="Tyk OAS API Designer showing Upstream OAuth client credentials configuration options" />
+
+<Note>
+  Note that the API Designer will always configure the `header` parameter in the API definition even if you are using the default `Authorization` value.
+</Note>
+
+## OAuth JWT Bearer
+
+<Note>Available from Tyk 5.17.0 for Tyk OAS APIs only</Note>
+
+The JWT bearer grant ([RFC 7523](https://datatracker.ietf.org/doc/html/rfc7523)) lets a client obtain an access token without sending a client secret. Tyk creates a short-lived JWT, signs it with a private key and sends it to the auth server. The auth server checks the signature against the matching public certificate and returns an access token. Salesforce uses this flow for server-to-server integrations.
+
+When a request arrives and Tyk holds no valid access token:
+
+1. Tyk creates a JWT with the claims `iss`, `sub`, `aud`, `iat`, `exp` and `jti`, and signs it with RS256.
+2. Tyk sends the JWT to `tokenUrl` as the `assertion` form field, with `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`.
+3. The auth server returns an access token.
+4. Tyk caches the access token for the lifetime in the `expires_in` field of the response. If the response has no `expires_in`, Tyk caches the token for 5 minutes.
+5. Tyk proxies the request to the upstream service. It sends the access token in the `Authorization` header, or in the custom header you configured.
+
+If the access token request fails, Tyk does not send the request to the upstream service. The client receives one of the responses below with the body `upstream authentication failed`. The cause appears in the Gateway log and in the `UpstreamOAuthError` event.
+
+| Cause | Response |
+|---|---|
+| Tyk cannot load the certificate or sign the JWT | `500` |
+| The *auth server* rejects the JWT | `401`, or `403` if the *auth server* denies permission |
+| The *auth server* is unreachable, times out, returns `5xx` or `429`, or returns no access token | `500` |
+
+### Configure in the API Definition
+
+Add the `oauth` section within `upstream.authentication` in the Tyk extension (`x-tyk-api-gateway`) of the Tyk OAS API definition:
+
+```json expandable
+"oauth": {
+    "enabled": true,
+    "allowedAuthorizeTypes": ["jwtBearer"],
+    "jwtBearer": {
+        "tokenUrl": "https://<my-auth-server>/token",
+        "certId": "<certificate-id>",
+        "issuer": "<client-id>",
+        "subject": "<user>",
+        "audience": "https://<my-auth-server>",
+        "expiresIn": "2m",
+        "header": {
+            "enabled": true,
+            "name": "Authorization"
         }
     }
 }
 ```
 
-In this example upstream authentication has been enabled (line 44). The authentication method to be used is indicated in lines 46 (OAuth) and 48 (client credentials). When a request is made to the API, Tyk will request an access token from the *authorization server* at `http://<my-auth-server>` providing client credentials and the scope `scope1`. Since `method` is set to `client_secret_post`, Tyk sends the client ID and secret in the request body.
+| Field | Description |
+|---|---|
+| `enabled` | Set to `true` to enable upstream OAuth authentication. |
+| `allowedAuthorizeTypes` | Should include the value `jwtBearer`. |
+| `jwtBearer.tokenUrl` | The URL of the `/token` endpoint on the *auth server*. |
+| `jwtBearer.certId` | The ID of a certificate in the Tyk certificate store. Tyk signs the JWT with the RSA private key of this certificate (RS256). The *auth server* must trust the matching public certificate. |
+| `jwtBearer.issuer` | The `iss` claim of the JWT. Usually the client ID that the *auth server* issued to Tyk. |
+| `jwtBearer.subject` | The `sub` claim of the JWT. Usually the user or service account that Tyk acts for. |
+| `jwtBearer.audience` | The `aud` claim of the JWT. Usually the URL of the *auth server*. |
+| `jwtBearer.expiresIn` | Optional. The lifetime of the JWT that Tyk sends to the *auth server*, for example `2m`. Default: 2 minutes. |
+| `jwtBearer.header.enabled` | Set to `true` if your upstream expects the access token in a custom header. Otherwise, omit to use the `Authorization` header. |
+| `jwtBearer.header.name` | The custom header to use, if `header.enabled` is `true`. |
 
-Tyk will parse the response from the *authorization server* for the key `instance_url`, storing any value found in the *request context* were it can be accessed by other middleware as `$tyk_context.instance_url` (note the rules on accessing [request context variables from middleware](/api-management/traffic-transformation/request-context-variables)).
+If you select `jwtBearer`, you must set `tokenUrl`, `certId`, `issuer`, `subject` and `audience`. Saving the API fails without them.
 
-On receipt of an access token from the *authorization server*, Tyk will proxy the original request to the upstream server (`https://httpbin.org/`) passing the access token in the `Authorization` header.
+<Warning>
+If you delete the certificate from the Tyk certificate store, Tyk Dashboard replaces `certId` with `no-certificate-assigned` and requests to the API return `500`. Attach a new certificate to restore the API.
+</Warning>
 
-If you replace the `upstream.url` and *authorization server* details with valid details, then the configuration above is a complete and valid Tyk OAS API Definition that you can import into Tyk to try out the Upstream OAuth 2.0 Client Credentials feature.
+### Configure in the API Designer
 
-#### Configuring Upstream OAuth 2.0 Client Credentials using the API Designer
+Configure Upstream Authentication on the **Settings** tab of the Tyk OAS API Designer, in the **Upstream** section.
 
-Upstream Authentication is configured from the **Settings** tab of the Tyk OAS API Designer, where there is a dedicated section within the **Upstream** section.
+Select **OAuth** from the **Authentication Method** drop-down, provide the header name, then select **JWT Bearer** and complete these fields:
 
-Select **OAuth** from the choice in the **Authentication Method** drop-down, then you can provide the header name, authorization server token URL and select **Client Credentials** to reveal the configuration for the credentials to be passed to the auth server.
+| Field | Description |
+|---|---|
+| **Token URL** | The URL of the token endpoint on the *auth server*. |
+| **Issuer** | The `iss` claim of the JWT. |
+| **Subject** | The `sub` claim of the JWT. |
+| **Audience** | The `aud` claim of the JWT. |
+| **JWT lifetime (optional)** | How long the signed JWT stays valid, for example `2m`. Default: 2 minutes. |
+| **Signing certificate** | Select **Attach certificate** and choose a certificate from the Tyk certificate store. Only certificates with a private key are listed. |
 
-Use the **Client authentication method** drop-down to control how the client ID and secret are sent to the auth server: **Header then body** (the default) preserves Tyk's automatic detection; **Header** sends them as HTTP Basic Authentication only; **Body** sends them as form fields only. Leave the default selected unless you know which method your auth server requires.
+You must complete every field except **JWT lifetime**. The Designer shows a message under each empty field. It also rejects a lifetime that is not a positive duration, such as `30s`, `2m` or `1h`.
 
-<img src="/img/dashboard/api-designer/upstream-oauth-client-credentials.png" alt="Tyk OAS API Designer showing Upstream OAuth client credentials configuration options" />
+{/* Screenshot to add: <img src="/img/dashboard/api-designer/upstream-oauth-jwt-bearer.png" alt="Tyk OAS API Designer showing Upstream OAuth JWT bearer configuration options" /> */}
 
-#### Configuring Upstream OAuth 2.0 Password Grant in the Tyk OAS API definition
+## OAuth Resource Owner Password Credentials
 
-Upstream Authentication is configured per-API in the Tyk extension (`x-tyk-api-gateway`) within the Tyk OAS API definition by adding the `authentication` section within the `upstream` section.
+The resource owner password credentials grant (also known simply as **password grant**) requires the client to send two sets of credentials to the auth server. These are the client's own credentials (client ID and secret) and the username and password of the resource owner. The upstream resource owner must therefore share credentials directly with the client. This method is unsafe, and the [OAuth 2.0 Security Best Practice](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics-13#section-3.4) prohibits it. Tyk supports it for use with legacy upstream services.
 
-Set `upstream.authentication.enabled` to `true` to enable upstream authentication.
+When a request is made to the API:
 
-For OAuth 2.0 Resource Owner Password Credentials (*Password Grant*), you will need to add the `oauth` section within `upstream.authentication`:
+1. Tyk sends the client ID and secret to `tokenUrl` on the *auth server*. It also sends the resource owner `username` and `password` and any `scopes` you configured. Tyk sends the client ID and secret in the header or body that `method` selects (see [Authentication Method](#authentication-method)).
+2. The *auth server* returns an access token.
+3. Tyk saves any fields named in `extraMetadata` from the response to the [request context](/api-management/traffic-transformation/request-context-variables), where other middleware can access them. For example, a field named `instance_url` is available to other middleware as `$tyk_context.instance_url`.
+4. Tyk proxies the request to the upstream service. It sends the access token in the `Authorization` header, or in the custom header you configured.
+
+### Configure in the API Definition
+
+Add the `oauth` section within `upstream.authentication` in the Tyk extension (`x-tyk-api-gateway`) of the Tyk OAS API definition:
 
 ```json expandable
 "oauth": {
@@ -226,99 +251,52 @@ For OAuth 2.0 Resource Owner Password Credentials (*Password Grant*), you will n
 | `password.header.enabled` | Set to `true` if your upstream expects the credentials to be in a custom header. Otherwise, omit to use the `Authorization` header. |
 | `password.header.name` | The custom header to use, if `header.enabled` is `true`. |
 
-Note that if you use the [Tyk API Designer](/api-management/upstream-authentication/basic-auth#configuring-upstream-basic-auth-using-the-api-designer) in Tyk Dashboard it will always configure the `header` parameter - even if you are using the default `Authorization` value.
+### Configure in the API Designer
 
-For example:
+Configure Upstream Authentication on the **Settings** tab of the Tyk OAS API Designer, in the **Upstream** section.
 
-```json {hl_lines=["43-64"],linenos=true, linenostart=1}
-{
-    "info": {
-        "title": "example-upstream-password-grant",
-        "version": "1.0.0"
-    },
-    "openapi": "3.0.3",
-    "servers": [
-        {
-            "url": "http://localhost:8181/example-upstream-password-grant/"
-        }
-    ],
-    "security": [],
-    "paths": {
-        "/anything": {
-            "get": {
-                "operationId": "anythingget",
-                "responses": {
-                    "200": {
-                        "description": ""
-                    }
-                }
-            }
-        }
-    },
-    "components": {
-    "securitySchemes": {}
-    },
-    "x-tyk-api-gateway": {
-        "info": {
-            "name": "example-upstream-password-grant",
-            "state": {
-                "active": true
-            }
-        },
-        "server": {
-            "listenPath": {
-                "strip": true,
-                "value": "/example-upstream-password-grant/"
-            }
-        },
-        "upstream": {
-            "url": "https://httpbin.org/",
-            "authentication": {
-                "enabled": true,
-                "oauth": {
-                    "enabled": true,
-                    "allowedAuthorizeTypes": [
-                        "password"
-                    ],
-                    "password": {
-                        "header": {
-                            "enabled": true,
-                            "name": "Authorization"
-                        },
-                        "tokenUrl": "http://<my-auth-server>/token",
-                        "clientId": "client123",
-                        "clientSecret": "secret123",
-                        "username": "user123",
-                        "password": "pass123",
-                        "scopes": ["scope1"],
-                        "extraMetadata": ["instance_url"]
-                    }
-                }
-            }
-        }
+Select **OAuth** from the **Authentication Method** drop-down. Enter the header name and the token URL of the authorization server. Select **Resource Owner Password Credentials** to show the fields for the credentials that Tyk sends to the auth server.
+
+Use the **Client authentication method** drop-down to control how Tyk sends the client ID and secret to the auth server:
+
+- **Header then body** (the default): Tyk tries the header first and falls back to the body
+- **Header**: HTTP Basic Authentication only
+- **Body**: form fields only
+
+Leave the default unless you know which method your auth server requires.
+
+<img src="/img/dashboard/api-designer/upstream-oauth-password-grant.png" alt="Tyk OAS API Designer showing Upstream OAuth password grant configuration options" />
+
+<Note>
+  Note that the API Designer will always configure the `header` parameter in the API definition even if you are using the default `Authorization` value.
+</Note>
+
+## Example: Integration With Salesforce
+
+Salesforce accepts the [JWT bearer flow](#oauth-jwt-bearer) from an app that trusts the public certificate matching your signing certificate. See the [Salesforce documentation](https://help.salesforce.com/s/articleView?id=xcloud.remoteaccess_oauth_jwt_flow.htm&language=en_US&type=5) for the Salesforce setup.
+
+Configure these values in your Tyk OAS API definition:
+
+```json
+"oauth": {
+    "enabled": true,
+    "allowedAuthorizeTypes": ["jwtBearer"],
+    "jwtBearer": {
+        "tokenUrl": "https://login.salesforce.com/services/oauth2/token",
+        "certId": "<certificate-id>",
+        "issuer": "<salesforce-app-client-id>",
+        "subject": "<salesforce-username>",
+        "audience": "https://login.salesforce.com"
     }
 }
 ```
 
-In this example upstream authentication has been enabled (line 44). The authentication method to be used is indicated in lines 46 (OAuth) and 48 (password grant). When a request is made to the API, Tyk will request an access token from the *authorization server* at `http://<my-auth-server>` providing client credentials, resource owner credentials and the scope `scope1`. The `method` field is left unset, so Tyk uses its default automatic detection: it tries the header first and falls back to the body if the auth server rejects it.
+| Field | Value |
+|---|---|
+| `tokenUrl` | `https://login.salesforce.com/services/oauth2/token` |
+| `certId` | A certificate in the Tyk certificate store. Upload its public certificate to the Salesforce app. |
+| `issuer` | The client ID of the Salesforce app that trusts the certificate |
+| `subject` | The Salesforce username that Tyk acts for |
+| `audience` | `https://login.salesforce.com` |
 
-Tyk will parse the response from the *authorization server* for the key `instance_url`, storing any value found in the *request context* were it can be accessed by other middleware as `$tyk_context.instance_url` (note the rules on accessing [request context variables from middleware](/api-management/traffic-transformation/request-context-variables)).
-
-On receipt of an access token from the *authorization server*, Tyk will proxy the original request to the upstream server (`https://httpbin.org/`) passing the access token in the `Authorization` header.
-
-If you replace the `upstream.url` and *authorization server* details with valid details, then the configuration above is a complete and valid Tyk OAS API Definition that you can import into Tyk to try out the Upstream OAuth 2.0 Password Grant feature.
-
-#### Configuring Upstream OAuth 2.0 Password Grant using the API Designer
-
-Upstream Authentication is configured from the **Settings** tab of the Tyk OAS API Designer, where there is a dedicated section within the **Upstream** section.
-
-Select **OAuth** from the choice in the **Authentication Method** drop-down, then you can provide the header name, authorization server token URL and select **Resource Owner Password Credentials** to reveal the configuration for the credentials to be passed to the auth server.
-
-Use the **Client authentication method** drop-down to control how the client ID and secret are sent to the auth server: **Header then body** (the default) preserves Tyk's automatic detection; **Header** sends them as HTTP Basic Authentication only; **Body** sends them as form fields only. Leave the default selected unless you know which method your auth server requires.
-
-<img src="/img/dashboard/api-designer/upstream-oauth-password-grant.png" alt="Tyk OAS API Designer showing Upstream OAuth password grant configuration options" />
-
-
-<Note>
-Any error encountered in the communication with the OAuth server will generate an `UpstreamOAuthError` event. This event can be used to trigger an event handler, for example you could use a [webhook](/api-management/gateway-events) to alert the system administrator of the issue.
-</Note>
+Salesforce returns no `expires_in` in the token response, so Tyk caches the access token for 5 minutes.
