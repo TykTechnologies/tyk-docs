@@ -39,7 +39,7 @@ The Identity Provider Registry is a collection of IdP records managed by the Tyk
 | `issuer` | The issuer claim (`iss`) expected in tokens from this IdP |
 | `jwks_uri` | The URL of the IdP's JSON Web Key Set endpoint, used to fetch public keys for JWT signature validation |
 | `scope_claim_name` | The JWT claim that contains the token scopes, such as `scope` or `scp` |
-| `api_mappings` | A map of API IDs to scope-to-policy mappings, defining which Tyk policies should be applied when a token from this IdP is presented to each API |
+| `api_mappings` | A map of API IDs to mappings, defining which Tyk policies should be applied when a token from this IdP is presented to each API. Each mapping holds scope-to-policy mappings and, optionally, [default policies](#default-policies) |
 
 Adopting the registry is a non-breaking change. Any JWKS or scope configuration already present in an API definition continues to take precedence over registry-sourced config, which means existing API definitions keep working correctly on Gateways that predate 5.14.0. APIs that have no registry entries are unaffected. The registry is supported by both Tyk OAS and Tyk Classic API definitions.
 
@@ -102,6 +102,48 @@ To remove a mapping for a specific API, set its value to `null`:
 }
 ```
 
+### Default Policies
+
+| Component | Version |
+| :-------- | :------ |
+| Tyk Gateway | Available from v5.18.0 |
+| Tyk Dashboard | Available from v5.18.0 |
+| Tyk MDCB | Available from v2.16.0 |
+| Tyk Sync | Available from v2.4.0 |
+| Tyk Developer Portal | Available from v1.22.0 |
+
+A mapping can also hold `default_policies`, a list of Policy IDs. Tyk Gateway applies them as the [default policies](/api-management/authentication/jwt-authorization#default-policies) for a token from this IdP on that API. They apply under the same conditions as default policies in the API definition: only when no Policy comes from the token's base policy claim or scopes.
+
+Each IdP mapped to an API can have its own default policies. Tokens from different IdPs can then get different default policies on the same API.
+
+Tyk Gateway chooses the default policies for a request in this order:
+
+1. If the API definition sets default policies (`defaultPolicies`, or `jwt_default_policies` if using Tyk Classic), it uses only those and ignores the registry. The two lists are never combined.
+2. Otherwise, it uses the `default_policies` of the mapping for the IdP that issued the token.
+3. Otherwise, it handles the request as it does when no default policies are configured.
+
+To manage the default policies of an API in the registry, leave `defaultPolicies` empty in its API definition.
+
+Set default policies with the same `PATCH` endpoint:
+
+```json
+{
+  "<api_id>": {
+    "scope_to_policy": {
+      "read": "policy-id-for-read"
+    },
+    "default_policies": ["policy-id-for-default"]
+  }
+}
+```
+
+- Each Policy ID must be a Policy of your Organisation. Tyk Dashboard rejects any other ID with `400 Bad Request` and stores nothing.
+- A `PATCH` that does not contain `default_policies` keeps the stored list. A `PATCH` that contains it replaces the whole list. To remove the list, set `"default_policies": null`.
+- A `PUT` replaces the whole IdP record. A mapping in the `PUT` body without `default_policies` loses its list.
+- If a Policy in the list does not exist when a token arrives, Tyk Gateway refuses the request, as it does for the default policies in an API definition.
+
+Data Plane Gateways receive `default_policies` through Tyk MDCB 2.16.0 or later. Earlier versions of Tyk MDCB do not send the list to Data Plane Gateways.
+
 ## Tyk Sync
 
 From **Tyk Sync 2.2.0** the full IdP lifecycle is supported alongside APIs and policies:
@@ -112,4 +154,6 @@ From **Tyk Sync 2.2.0** the full IdP lifecycle is supported alongside APIs and p
 - `tyk-sync sync` reconciles the full create, update, and delete lifecycle for IdPs.
 
 Referential integrity warnings are printed when an IdP's `api_mappings` references an API ID or policy ID not included in the current dump.
+
+From **Tyk Sync 2.4.0**, `dump` and `sync` keep the [default policies](#default-policies) of each mapping, and the referential integrity warnings also cover the Policy IDs in `default_policies`. Earlier versions do not write the list to the dump, and a sync that updates the IdP clears the list in Tyk Dashboard.
 
