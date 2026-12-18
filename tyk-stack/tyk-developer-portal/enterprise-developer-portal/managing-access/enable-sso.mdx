@@ -118,28 +118,49 @@ The following optional fields are also available:
 
 When a user authenticates, the IdP returns a set of attributes about them, such as their name, email address, and group membership. TIB receives these attributes as a key-value map.
 
-When configured with an API Consumer SSO profile, TIB derives an **SSO key** from the user's IdP identity. The SSO key is a combination of the user's unique IdP user ID and the provider name (for example, `abc123@okta`). It is stored on the Portal developer account and used to recognize the same user on subsequent logins, independently of their email address.
+When configured with an API Consumer SSO profile, TIB derives an **SSO key** from the user's IdP identity. The SSO key is a combination of the user's unique IdP user ID and the provider name (for example, `abc123@okta`). The Portal stores the SSO key on the developer account. The Portal uses the SSO key or the email address to find the account on later logins. Which one it uses depends on the provider. Refer to [How the Portal Finds the Account](#how-the-portal-finds-the-account).
 
 ### Login Flow
 
-TIB uses the SSO key to determine whether to create or update a Portal developer account:
+The Portal uses the SSO key or the email address to find the developer account. Then it logs the user in, creates an account, or refuses the login:
 
 ```mermaid
 flowchart TD
-    A[User authenticates with IdP] --> B[TIB: look up account by SSO key]
-    B --> C{SSO key matches existing account?}
-    C -- Yes --> D{Account has existing Team allocation?}
-    C -- No --> E{Email matches existing account?}
+    A[User authenticates with IdP] --> B[Portal looks up the account by SSO key or email]
+    B --> C{Account found?}
+    C -- Yes --> R{Admin account, or linked to another SSO identity?}
+    R -- Yes --> K[Login refused]
+    R -- No --> H[Link SSO key to account if it has none and no other account has it]
+    H --> D{Account has existing Team allocation?}
     D -- Yes --> F[Logged in]
     D -- No --> G[Assign to Team based on TIB profile and IdP claim]
     G --> F
-    E -- Yes --> H[Link SSO key to account]
-    H --> F
-    E -- No --> J{Profile set to registered users only?}
+    C -- No --> M{Another account has the SSO key?}
+    M -- Yes --> K
+    M -- No --> J{Profile set to registered users only?}
     J -- No --> I[Create new account with API Consumer Admin role]
-    J -- Yes --> K[Login refused]
+    J -- Yes --> K
     I --> G
 ```
+
+### How the Portal Finds the Account
+
+<Note>From Portal 1.21.0, the Portal finds and links accounts as this section and the login flow describe.</Note>
+
+The `ProviderName` of the TIB profile sets how the Portal finds the account:
+
+| `ProviderName` | How the Portal finds the account |
+|---|---|
+| `SocialProvider` (OIDC and social logins) | By SSO key. If no account has the SSO key, the Portal finds the account by email address. It links the SSO key only to an account that has no SSO key. |
+| `ADProvider` (LDAP), `ProxyProvider` | By email address. The username in the SSO key can change, and two users can have the same one. |
+| `SAMLProvider` | By email address. The SSO key contains the display name, and two users can have the same one. |
+
+- The developer SSO login never logs in an admin account. Admin users use an admin profile.
+- The Portal does not move an account from one SSO identity to another. If the account is linked to a different SSO key, the Portal refuses the login.
+- For `ADProvider` and `ProxyProvider`, an SSO key that differs only in letter case is the same identity. The Portal stores the new SSO key on the account.
+- The Portal refuses a login through `ADProvider`, `ProxyProvider` or `SAMLProvider` when another account has its SSO key. This applies only if no account has its email address.
+- If a SAML login has no email address, the Portal refuses it. Make sure that the IdP sends the email address of the user.
+- When the Portal refuses a login, it shows the message **Developer is not found**. If `SSOOnlyForRegisteredUsers` is `true`, it shows **User must be registered and active to login**.
 
 <Note>
 By default, a new user who successfully authenticates via SSO has a new [API Consumer Admin](/portal/api-consumer#consumer-admin) account created for them. To allow only users who already have an account to log in, set `SSOOnlyForRegisteredUsers` to `true` on the developer profile (Portal 1.20.0 and later).
