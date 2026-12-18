@@ -28,7 +28,7 @@ Tyk supports three different OAuth grant types for connecting to upstream servic
 - [JWT bearer](#oauth-jwt-bearer)
 - [Resource owner password credentials](#oauth-resource-owner-password-credentials)
 
-You select which grant type to use and provide the required credentials in the API definition. To restrict who can see the credentials, store them in a [key-value store](/tyk-self-managed/install). Include only references in the API definition.
+You select which grant type to use and provide the required credentials in the API definition. To restrict who can see the credentials, store them in a [key-value store](/tyk-configuration-reference/kv-store). Include only references in the API definition.
 
 <Note>
 Any error in the communication with the OAuth server generates an `UpstreamOAuthError` event. You can use this event to trigger an event handler. For example, a [webhook](/api-management/gateway-events#event-handling-with-webhooks) can alert the system administrator of the issue.
@@ -54,23 +54,26 @@ If you know which method your auth server expects, set the optional `method` fie
 
 In the client credentials grant, the client sends an id and secret (the *client credentials*) to the auth server. The auth server checks them against the OAuth Clients that it holds. If there is a match, it issues an access token. The token tells the Resource Server (the upstream service) which resources the client (Tyk) can access.
 
-When a request is made to the API:
+When a request arrives and Tyk holds no valid access token:
 
 1. Tyk sends the client ID and secret to `tokenUrl` on the *auth server*, with any `scopes` you configured. Tyk sends the credentials in the request header or body according to `method`, as described in [Authentication Method](#authentication-method).
 2. The *auth server* returns an access token.
-3. Tyk saves any fields named in `extraMetadata` from the response to the [request context](/api-management/traffic-transformation/request-context-variables), where other middleware can access them. For example, a field named `instance_url` is available to other middleware as `$tyk_context.instance_url`.
-4. Tyk proxies the request to the upstream service. It sends the access token in the `Authorization` header, or in the custom header you configured.
+3. Tyk caches the access token until it expires, as set by the `expires_in` field of the response. If the response has no `expires_in`, the cached token does not expire.
+4. Tyk saves any fields named in `extraMetadata` from the response to the [request context](/api-management/traffic-transformation/request-context-variables), where other middleware can access them. For example, a field named `instance_url` is available to other middleware as `$tyk_context.instance_url`.
+5. Tyk proxies the request to the upstream service. It sends the access token in the `Authorization` header, or in the custom header you configured.
+
+When Tyk holds a valid cached token, it uses that token and the cached `extraMetadata` values. It does not call the *auth server*.
 
 ### Configure in the API Definition
 
-Add the `oauth` section within `upstream.authentication` in the Tyk extension (`x-tyk-api-gateway`) of the Tyk OAS API definition:
+Add the `oauth` section within `upstream.authentication` in the Tyk extension (`x-tyk-api-gateway`) of the Tyk OAS API definition. Also set `upstream.authentication.enabled` to `true`:
 
 ```json expandable
 "oauth": {
     "enabled": true,
     "allowedAuthorizeTypes": ["clientCredentials"],
     "clientCredentials": {
-        "tokenUrl": "http://<my-auth-server>/token",
+        "tokenUrl": "https://<my-auth-server>/token",
         "clientId": "client123",
         "clientSecret": "secret123",
         "method": "client_secret_post",
@@ -141,7 +144,7 @@ If the access token request fails, Tyk does not send the request to the upstream
 
 ### Configure in the API Definition
 
-Add the `oauth` section within `upstream.authentication` in the Tyk extension (`x-tyk-api-gateway`) of the Tyk OAS API definition:
+Add the `oauth` section within `upstream.authentication` in the Tyk extension (`x-tyk-api-gateway`) of the Tyk OAS API definition. Also set `upstream.authentication.enabled` to `true`:
 
 ```json expandable
 "oauth": {
@@ -196,7 +199,7 @@ Select **OAuth** from the **Authentication Method** drop-down, provide the heade
 | **JWT lifetime (optional)** | How long the signed JWT stays valid, for example `2m`. Default: 2 minutes. |
 | **Signing certificate** | Select **Attach certificate** and choose a certificate from the Tyk certificate store. Only certificates with a private key are listed. |
 
-You must complete every field except **JWT lifetime**. The Designer shows a message under each empty field. It also rejects a lifetime that is not a positive duration, such as `30s`, `2m` or `1h`.
+You must complete every field except **JWT lifetime**. The Designer shows a message under each empty field. The **JWT lifetime** must be a positive duration, such as `30s`, `2m` or `1h`. The Designer rejects other values.
 
 {/* Screenshot to add: <img src="/img/dashboard/api-designer/upstream-oauth-jwt-bearer.png" alt="Tyk OAS API Designer showing Upstream OAuth JWT bearer configuration options" /> */}
 
@@ -204,23 +207,26 @@ You must complete every field except **JWT lifetime**. The Designer shows a mess
 
 The resource owner password credentials grant (also known simply as **password grant**) requires the client to send two sets of credentials to the auth server. These are the client's own credentials (client ID and secret) and the username and password of the resource owner. The upstream resource owner must therefore share credentials directly with the client. This method is unsafe, and the [OAuth 2.0 Security Best Practice](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics-13#section-3.4) prohibits it. Tyk supports it for use with legacy upstream services.
 
-When a request is made to the API:
+When a request arrives and Tyk holds no valid access token:
 
 1. Tyk sends the client ID and secret to `tokenUrl` on the *auth server*. It also sends the resource owner `username` and `password` and any `scopes` you configured. Tyk sends the client ID and secret in the header or body that `method` selects (see [Authentication Method](#authentication-method)).
 2. The *auth server* returns an access token.
-3. Tyk saves any fields named in `extraMetadata` from the response to the [request context](/api-management/traffic-transformation/request-context-variables), where other middleware can access them. For example, a field named `instance_url` is available to other middleware as `$tyk_context.instance_url`.
-4. Tyk proxies the request to the upstream service. It sends the access token in the `Authorization` header, or in the custom header you configured.
+3. Tyk caches the access token until it expires, as set by the `expires_in` field of the response. If the response has no `expires_in`, the cached token does not expire.
+4. Tyk saves any fields named in `extraMetadata` from the response to the [request context](/api-management/traffic-transformation/request-context-variables), where other middleware can access them. For example, a field named `instance_url` is available to other middleware as `$tyk_context.instance_url`.
+5. Tyk proxies the request to the upstream service. It sends the access token in the `Authorization` header, or in the custom header you configured.
+
+When Tyk holds a valid cached token, it uses that token and the cached `extraMetadata` values. It does not call the *auth server*.
 
 ### Configure in the API Definition
 
-Add the `oauth` section within `upstream.authentication` in the Tyk extension (`x-tyk-api-gateway`) of the Tyk OAS API definition:
+Add the `oauth` section within `upstream.authentication` in the Tyk extension (`x-tyk-api-gateway`) of the Tyk OAS API definition. Also set `upstream.authentication.enabled` to `true`:
 
 ```json expandable
 "oauth": {
     "enabled": true,
     "allowedAuthorizeTypes": ["password"],
     "password": {
-        "tokenUrl": "http://<my-auth-server>/token",
+        "tokenUrl": "https://<my-auth-server>/token",
         "clientId": "client123",
         "clientSecret": "secret123",
         "method": "client_secret_post",
