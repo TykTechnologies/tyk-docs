@@ -1,0 +1,91 @@
+---
+title: "How to rotate Tyk Dashboard API Access Credentials"
+description: "Ticket covers how to rotate a Tyk Dashboard user's personal API Access Credentials key (Reset Key or PUT /api/users/{id}/actions/key/reset), where that key is consumed (Tyk Operator TYK_AUTH and OperatorContext, SSO profile DashboardCredential, Enterprise Developer Portal Provider Secret, Hybrid Gateway slave_options.api_key, CI/CD pipelines), least-privilege Dashboard permissions for dedicated Hybrid Gateway and Operator service users, MDCB behaviour on key change, OperatorContext credential resolution, and troubleshooting of RPC login failures caused by trailing whitespace in Kubernetes Secret values."
+---
+
+## Overview
+
+Each Tyk Dashboard user has a personal **Tyk Dashboard API Access Credentials** key, shown on the user's detail page. This key authenticates calls to the Dashboard API (`/api/*`) in the `Authorization` header. It is separate from `admin_secret` (`TYK_DB_ADMINSECRET`), which authenticates the Dashboard Admin API (`/admin/*`) via the `admin-auth` header.
+
+Rotating the key is a single action: **Reset Key** on the user's page, or `PUT /api/users/{id}/actions/key/reset`. The old key stops working immediately; there is no overlap period. Most of the work is updating every integration that uses the key.
+
+## Where the key is used
+
+- **Tyk Operator** - `TYK_AUTH` in the `tyk-operator-conf` Secret (or environment variables), and `spec.env.auth` or the referenced Secret in `OperatorContext` resources.
+- **SSO profiles (Identity Management)** - `DashboardCredential` in the profile. Editing a profile does not refresh it.
+- **Tyk Enterprise Developer Portal** - the Provider configuration's **Secret** field.
+- **Hybrid Gateway / MDCB data plane** - `slave_options.api_key` (`TYK_GW_SLAVEOPTIONS_APIKEY`).
+- **Hybrid Pump** - `api_key` in the Pump configuration.
+- **CI/CD pipelines and other tooling** - tyk-sync, Terraform, scripts and monitoring checks.
+
+If Dashboard audit logging is enabled, filter audit records by the user's email address to find callers.
+
+## Recommended approach: dedicated service users
+
+Rather than sharing one admin key, create a dedicated Dashboard user per integration, each with its own key and least-privilege permissions.
+
+### Hybrid Gateway user
+
+- **Real-time notifications:** Read
+- Everything else: Deny
+
+### Operator user
+
+- **APIs:** Write
+- **Policies:** Write
+- **Certificates:** Write (only if API resources reference TLS secrets)
+- **Portal:** Read - required because Operator reads the portal catalogue before deleting a `SecurityPolicy`; without it the delete hangs.
+
+### SSO (TIB) user
+
+- **Real-time notifications:** Read
+
+### Notes
+
+- Do not leave a service user with no permissions set: the Dashboard treats an empty permission set as full admin access.
+- If API ownership (`enable_ownership`) is enabled, the Hybrid Gateway and Operator users must be owners of any owned APIs they load or manage.
+- Dashboard user emails must be unique within an organisation and act as the login username; they do not need to be real mailboxes. If `sso_enable_user_lookup` is enabled, an SSO login whose email matches an existing Dashboard user signs in as that user, so make sure service user emails do not match any identity provider account.
+
+## Rotation procedure
+
+1. Create the service users and record each key.
+2. **Hybrid Gateway** - put the Gateway user's key in its own Secret, point `TYK_GW_SLAVEOPTIONS_APIKEY` at it, and roll the Gateway pods. MDCB does not store the key; it validates each Gateway login against the Dashboard session store, so no MDCB change or restart is needed. Gateways on the old and new keys can run side by side during the rollout.
+3. **Operator** - put the Operator user's key in `TYK_AUTH` in `tyk-operator-conf` and restart the Operator pod, as central credentials are read only at startup. For resources using `contextRef`, update each `OperatorContext` or its referenced Secret; Operator resolves the context on each sync, so no restart is needed.
+4. **CI/CD pipelines** - update the key in the pipeline variables.
+5. **SSO** - update `DashboardCredential` in each profile.
+6. **Original admin key** - once all integrations are validated, reset the admin user's key with **Reset Key** or `PUT /api/users/{id}/actions/key/reset`.
+
+Before resetting the original key, confirm no Gateway still uses it. After the reset, a Gateway using the old key stops syncing with the control plane within about a minute, as it re-authenticates to MDCB every 10 seconds by default.
+
+Keep a secure copy of the original key until the final reset, because updating `tyk-operator-conf` overwrites it. Until the reset, any step can be rolled back by restoring the old key.
+
+## Verification
+
+- **Hybrid Gateway:** `/hello` shows `rpc` as `pass`, and an API change reaches the Gateway. A successful API call alone is not sufficient, because a Gateway with a rejected key can still serve APIs from its local cache.
+- **Operator:** create, update and delete a test API and policy.
+- **SSO:** log in through the identity provider; the log should show `nonce created successfully via Dashboard API`.
+
+## Troubleshooting
+
+### Hybrid Gateway cannot connect to MDCB
+
+`/hello` reports `Could not connect to RPC` for both a rejected key and an unreachable MDCB. Check the Gateway log:
+
+- `RPC Login incorrect` - the key was rejected.
+- `RPC Login failed ... rpc is either down or was not configured` - a connection problem.
+
+If the key was rejected, check for a trailing newline or space in the Secret value. Base64-encoding with `echo` instead of `echo -n` adds a newline. The value must be exactly the 32-character key with nothing before or after it. Prefer `kubectl create secret generic ... --from-literal=...`.
+
+### OperatorContext does not fall back to central credentials
+
+For a resource with `contextRef`, Operator uses the referenced `OperatorContext` and ignores the central `TYK_AUTH`, `TYK_URL` and `TYK_ORG` variables. It does not fall back field by field: if the context does not set the Dashboard URL or key, syncing that resource fails. Each context needs its own URL and key. Central variables are used only by resources without `contextRef`.
+
+Operator trims the central variables but not context values; a trailing newline in a context Secret causes `invalid header field value for "Authorization"`.
+
+### Reset is refused
+
+If the reset fails with "Resetting access token is forbidden via configuration flag", the `security.forbid_admin_reset_access_token` setting is enabled. Sign in as that user and reset the key there.
+
+## Applies To
+
+Tyk Dashboard, Tyk Gateway, Tyk Operator, Tyk Identity Broker, Tyk Enterprise Developer Portal and Tyk MDCB (hybrid deployments).
