@@ -105,7 +105,7 @@ If the pattern for an advanced trigger rule contains capturing groups, those cap
 **Key-value storage** - using the [appropriate KV reference notation](/tyk-configuration-reference/kv-store#how-it-works).
 
 <Note>
-Consul and Vault KV references must appear at the end of the rewrite target. Tyk's token-matching pattern treats `/` as a valid key character, so a reference placed mid-path - for example `upstream/$secret_consul.myKey/suffix` - will match `$secret_consul.myKey/suffix` as the token and attempt to look up the key `myKey/suffix` rather than `myKey`. This limitation does not apply to environment variables or Gateway `secrets`.
+If you use the [legacy notation](/tyk-configuration-reference/kv-store-legacy) for secret references, place `$secret_consul.`, `$secret_vault.` and `$secret_file.` references at the end of the rewrite target. Tyk's token-matching pattern treats `/` as a valid key character. A reference placed mid-path, for example `upstream/$secret_consul.myKey/suffix`, matches `$secret_consul.myKey/suffix` as the token and looks up the key `myKey/suffix` instead of `myKey`. This limitation does not apply to `$secret_env.` and `$secret_conf.` references, or to `$kv{<store>:<path>}` tokens, which can appear anywhere in the target.
 </Note>
 
 The target can be a path on the same upstream, a fully qualified URL, or a `tyk://` internal address. Use a `tyk://` address to route the request to another API on the same Tyk Gateway instance. See [Internal Routing](/advanced-configuration/transform-traffic/looping).
@@ -116,6 +116,47 @@ The target can be a path on the same upstream, a fully qualified URL, or a `tyk:
 | `https://backend.example.com/Client` | `https://backend.example.com/MobileClient` | `https://backend.example.com/MobileClient` |
 
 If the upstream URL has a query string, Tyk adds it to the request in both cases.
+
+### Encoding of Dynamic Values
+
+From Tyk 5.17.0, Tyk Gateway URL-encodes dynamic values when it inserts them into the rewrite target. Characters such as `?`, `=`, `/` and `:` in a value reach the upstream service as encoded text (`%3F`, `%3D`, `%2F` and `%3A`) instead of as URL syntax. As a result, a value that a client sends cannot start a query string, add a path segment or change the upstream host.
+
+| Source | Encoding |
+| :--- | :--- |
+| `$tyk_context` values, including trigger values, headers, cookies, query and form data and JWT claims | Always encoded |
+| `$tyk_meta` values | Encoded, unless the value is an absolute `http` or `https` URL with a host |
+| Secret and KV references | Inserted as written |
+
+For example, a Tyk OAS API has this URL rewrite configuration:
+
+```json
+"urlRewrite": {
+  "enabled": true,
+  "pattern": "/(\\w+)/(\\w+)",
+  "rewriteTo": "books-service/$1/$2",
+  "triggers": [
+    {
+      "condition": "all",
+      "rewriteTo": "regional-books-service/$tyk_context.trigger-0-X-Region-0",
+      "rules": [
+        { "in": "header", "name": "X-Region", "pattern": ".+", "negate": false }
+      ]
+    }
+  ]
+}
+```
+
+The advanced trigger reads the `X-Region` header and puts its value into the rewrite target.
+
+A request to `GET /fiction/9780` with the header `X-Region: eu?admin=true` fires the trigger. The path is rewritten to `regional-books-service/eu%3Fadmin%3Dtrue`. The value stays inside one path segment, and the upstream service receives no `admin` query parameter.
+
+### Routing to a Dynamically Selected Host
+
+To route a request to a host chosen at request time, store the absolute URL in session metadata. Place the `$tyk_meta` reference at the start of the rewrite target. For example, with the session metadata key `target` set to `https://backend.example.com` and the rewrite target `$tyk_meta.target/orders`, Tyk Gateway sends the request to `https://backend.example.com/orders`. The value must be an absolute `http` or `https` URL with a host. A secret or KV reference that holds such a URL has the same effect.
+
+`$tyk_context` values cannot select the host, even when they hold a full URL, such as one that a custom plugin sets or a JWT claim carries. Hold the URL in session metadata.
+
+Store only URLs that you control in session metadata. If a plugin or identity provider mapping copies client input into session metadata, an absolute URL in that value is inserted as written.
 
 ## Matching Behaviour
 
