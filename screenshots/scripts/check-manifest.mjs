@@ -53,6 +53,7 @@ const COVERED = [
   'img/dashboard/streams',
   'img/dashboard/navigation',
   'img/dashboard/getting-started',
+  'img/dashboard/certificate-details',
   'img/ai-studio',
   'img/tyk-cloud',
 ];
