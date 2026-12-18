@@ -26,7 +26,6 @@ Each pull request to `main` must have one version label before it merges.
 | `now` | The change does not depend on a release, such as a correction or a new guide for released behaviour. Merge the PR to the current latest docs when it is ready. |
 
 - Use only one of these labels. If you do not know the version, ask. Do not guess.
-- A `release-x.y` label backports the PR to a release branch. It is not a version label. Add it only when you are asked to.
 
 ## Images and Screenshots
 
