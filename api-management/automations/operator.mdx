@@ -641,7 +641,7 @@ spec:
 
 #### Configuring API Version in Tyk OAS API Definition
 
-In the [Tyk OAS API Definition](/api-management/api-versioning), versioning can be configured via `x-tyk-api-gateway.versioning` object of the Base API, where the child API's IDs are specified. In the Kubernetes environment with Tyk Operator, where we reference API resources through its Kubernetes name and namespace, this is not desired. Therefore, we add support for versioning configurations through the field `versioning` in `TykOasApiDefinition` custom resource definition (CRD).
+In the [Tyk OAS API Definition](/api-management/api-versioning), versioning can be configured via `x-tyk-api-gateway.info.versioning` object of the Base API, where the child API's IDs are specified. In the Kubernetes environment with Tyk Operator, where we reference API resources through its Kubernetes name and namespace, this is not desired. Therefore, we add support for versioning configurations through the field `versioning` in `TykOasApiDefinition` custom resource definition (CRD).
 
 Here's an example:
 
@@ -691,25 +691,76 @@ In this example, two different versions of an API are defined: `order-api` (v1) 
 - `versioning`: This object configures API versioning for the `order-api`.
     - `enabled`: Set to true to enable versioning.
     - `name`: an identifier for this version of the API (v1).
-    - `default`: Specifies the default version (v1), which will be used if no version is specified in the request.
-    - `location`: Specifies where the version key is expected (in this case, in the header). It can be set to `header` or `url-param`.
-    - `key`: Specifies the versioning identifier key (`x-api-version`) to identify the version. In this example, the version is determined by an HTTP header named `x-api-version`.
+    - `default`: Specifies the default version (v1), which will be used if no version is specified in the request. From Tyk Operator v1.8.0, it is required when versioning is enabled. Set it to `self` (the base API), to the value of `name`, or to the name of a version in `versions`.
+    - `location`: Specifies where the version key is expected (in this case, in the header). From Tyk Operator v1.8.0, it is required. Set it to `header`, `url-param` or `url`. With `url`, the version is the first part of the path after the listen path, for example `/order/v2/get`.
+    - `key`: Specifies the versioning identifier key (`x-api-version`) to identify the version. In this example, the version is determined by an HTTP header named `x-api-version`. From Tyk Operator v1.8.0, it is required when `location` is `header` or `url-param`. Leave it out when `location` is `url`.
     - `fallbackToDefault`: When set to true, if an unspecified or invalid version is requested, the default version (v1) will be used.
     - `stripVersioningData`: When true, removes versioning identifier (like headers or query parameters) from the upstream request to avoid exposing internal versioning details.
     - `urlVersioningPattern`: Specifies a regex that matches the format that you use for the versioning identifier (name) if you are using stripVersioningData and fallBackToDefault with location=url with Tyk 5.5.0 or later
     - `versions`: Defines the list of API versions available:
-        - `name`: an identifier for this version of the API (v2).
+        - `name`: an identifier for this version of the API (v2). From Tyk Operator v1.8.0, each name must be unique. A name cannot be `self` or the `name` of the base API.
         - `tykOasApiDefinitionRef`: Refers to a separate TykOasApiDefinition resource that represent a new API version.
           - `name`: Kubernetes metadata name of the resource (`order-api-v2`).
           - `namespace`: Kubernetes metadata namespace of the resource (`default`).
 
-With Tyk Operator, you can easily associate different versions of your APIs using their Kubernetes names. This eliminates the need to include versioning information directly within the base API's definition (`x-tyk-api-gateway.versioning` object), which typically requires referencing specific API IDs. Instead, the Operator allows you to manage versioning declaratively in the `TykOasApiDefinition` CRD, using the `versioning` field to specify versions and their Kubernetes references (names and namespaces).
+With Tyk Operator, you can easily associate different versions of your APIs using their Kubernetes names. This eliminates the need to include versioning information directly within the base API's definition (`x-tyk-api-gateway.info.versioning` object), which typically requires referencing specific API IDs. Instead, the Operator allows you to manage versioning declaratively in the `TykOasApiDefinition` CRD, using the `versioning` field to specify versions and their Kubernetes references (names and namespaces).
 
 When using the CRD for versioning configuration, you don't have to worry about knowing or managing the unique API IDs within Tyk. The Tyk Operator handles the actual API definition configuration behind the scenes, reducing the complexity of version management.
 
-In case if there is original versioning information in the base API Definition, the versioning information will be kept and be merged with what is specified in CRD. If there are conflicts between the Tyk OAS API Definition and CRD, we will make use of CRD values as the final configuration. 
+From Tyk Operator v1.8.0, the `versioning` field controls the `x-tyk-api-gateway.info.versioning` object that Tyk Operator sends to Tyk:
 
-Tyk Operator would also protect you from accidentally deleting a version of an API that is being referenced by another API, maintaining your API integrity.
+- When `versioning` is set and `enabled` is `true`, Tyk Operator writes `x-tyk-api-gateway.info.versioning` from the custom resource. This replaces the `info.versioning` object in the ConfigMap. Tyk Operator does not merge the two.
+- When `versioning` is set and `enabled` is `false`, Tyk Operator removes `info.versioning` from the API definition that it sends.
+- When `versioning` is not set, Tyk Operator sends the `info.versioning` object of the ConfigMap as written.
+
+##### Requirements
+
+Versioned APIs need Tyk Dashboard 5.13.9 or later on the 5.13 line, or Tyk Dashboard 5.17.0 or later. Older versions of Tyk Dashboard reject updates to a base API that has versions. The base API then shows the error from Tyk Dashboard in its `Synced` condition.
+
+Before you upgrade Tyk Operator, apply the new CRDs. The `helm upgrade` command does not update the CRDs. Apply the CRDs with server-side apply and `--force-conflicts`. Without `--force-conflicts`, the command fails if another tool, such as Helm, wrote the CRDs first:
+
+```bash
+kubectl apply --server-side --force-conflicts -f https://raw.githubusercontent.com/TykTechnologies/tyk-charts/refs/heads/main/tyk-operator-crds/crd-$TYK_OPERATOR_VERSION.yaml
+```
+
+For the CRD files and versions, see [Installing Tyk Operator](/tyk-stack/tyk-operator/installing-tyk-operator).
+
+##### Apply Order
+
+<Note>Available from Tyk Operator v1.8.0</Note>
+
+You can apply the base API and its versions in any order, for example in one `kubectl apply` command. The base API adds a version to its routing table only when the version exists in Tyk. Until then, the base API shows the condition `Versioning=False` with the reason `WaitingForVersion`. This is a normal waiting state.
+
+##### Delete a Version
+
+<Note>Available from Tyk Operator v1.8.0</Note>
+
+To remove a version, do these steps in this order:
+
+1. If the `default` of the base API names the version, change `default` to a different version.
+2. Remove the version from `versioning.versions` of the base API.
+3. Delete the `TykOasApiDefinition` resource of the version.
+
+If a base API in the same namespace still lists the version, the delete waits. The version shows the condition `Versioning=False` with the reason `ListedByBase`. The delete completes when no base API in its namespace lists the version.
+
+When you delete a base API, Tyk Operator deletes only the base API in Tyk. The version resources and their APIs stay.
+
+##### Policies for Versions
+
+Each version is a separate API for access control. A key that has access only to the base API gets a `403` response for each version. Add the base API and each version to `access_rights_array` of the `SecurityPolicy`:
+
+```yaml
+spec:
+  access_rights_array:
+    - name: order-api
+      namespace: default
+      kind: TykOasApiDefinition
+    - name: order-api-v2
+      namespace: default
+      kind: TykOasApiDefinition
+```
+
+Tyk Operator does not add versions to Policies for you.
 
 #### Configuring API Version in Tyk Streams API Definition
 
