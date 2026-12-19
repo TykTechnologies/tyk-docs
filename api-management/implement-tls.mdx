@@ -262,17 +262,47 @@ The legacy behavior is maintained for existing Tyk users who require this method
 
 #### Use Separate Domains for mTLS APIs and Public APIs
 
-Tyk Gateway decides whether to ask the client for a certificate during the TLS handshake. At that point, it knows only the hostname that the client sends in the SNI extension. It does not know which API the request is for. Tyk makes this decision for each [custom domain](/api-management/implement-tls#configure-server-certificates-for-api-custom-domains):
+<Tip>
+If an API that uses client certificates shares a domain with keyless or other public APIs, a web browser can show a certificate selection dialog for every API on that domain. To stop the dialog on your public APIs, give them a different [custom domain](/api-management/implement-tls#configure-server-certificates-for-api-custom-domains) from your mTLS APIs. Custom domains require `enable_custom_domains` in the Gateway configuration.
+</Tip>
+
+Tyk Gateway decides whether to ask the client for a certificate during the TLS handshake. At that point, it knows only the hostname that the client sends in the SNI extension. It does not know which API the request is for. So Tyk makes the decision for each custom domain on a listen port:
 
 - If the domain has only APIs that do not use client certificates, Tyk does not ask for a certificate.
-- If the domain has an API that uses client certificates, Tyk asks for a certificate. If the domain also has other APIs, the certificate is optional in the handshake. Tyk then checks it at the HTTP level. A request to an mTLS API without a certificate gets `HTTP 403` with the error `Client TLS certificate is required`.
-- The certificate is also optional in the handshake when the [Tyk Gateway API](/planning-for-production#change-your-control-port) uses the same port and hostname as your APIs. This is the default. To make the handshake fail without a certificate on a domain that has only mTLS APIs, set `control_api_port` or `control_api_hostname`.
+- If every API on the domain uses a [static allow list](#using-a-static-client-certificate-allow-list), Tyk requires a certificate. The handshake fails without one.
+- In all other cases, Tyk asks for a certificate, but the certificate is optional in the handshake. Tyk checks it at the HTTP level. This applies when the domain mixes static allow list APIs with other APIs, and to all [Certificate Auth](/api-management/authentication/certificate-auth) APIs.
 
-APIs that have no custom domain share one domain. Tyk also uses their settings for a hostname that no API uses as its custom domain.
+When the certificate is optional, a request to a static allow list API without a certificate gets `HTTP 403` with the error `Client TLS certificate is required`.
 
-When Tyk asks for a certificate, a web browser shows a certificate selection dialog. This happens for every API on that domain, including keyless and public APIs. To stop the dialog on your public APIs, give them a different custom domain from your mTLS APIs. For example, use `mtls.example.com` for mTLS APIs and `api.example.com` for public APIs. Custom domains require `enable_custom_domains` in the Gateway configuration.
+APIs that have no custom domain share one domain. Tyk also uses their settings for a hostname that does not match the custom domain of an API.
 
-If you set [`skip_client_ca_announcement`](/api-management/implement-tls#skipping-client-ca-announcement) to `true`, Tyk asks for a certificate on every domain. Separate domains then do not stop the dialog.
+For example, put the mTLS APIs on `mtls.example.com` and the public APIs on `api.example.com`:
+
+```yaml
+# mTLS API
+  server:
+    customDomain:
+      enabled: true
+      name: mtls.example.com
+    clientCertificates:
+      enabled: true
+      allowlist:
+        - client-ca-cert-id
+
+# Public API
+  server:
+    customDomain:
+      enabled: true
+      name: api.example.com
+```
+
+If using Tyk Classic, set `domain` on each API.
+
+Some Gateway settings change this behavior:
+
+- By default, the [Tyk Gateway API](/planning-for-production#change-your-control-port) uses the same port and hostname as your APIs. Tyk then makes the certificate optional on every domain, also when every API uses a static allow list. To make the handshake fail without a certificate, set `control_api_port` to a different port, or set `control_api_hostname`.
+- If you set `security.control_api_use_mutual_tls` to `true` and the Tyk Gateway API uses the same port and hostname as your APIs, Tyk requires a certificate on every domain. Keyless APIs then fail the handshake.
+- If you set [`skip_client_ca_announcement`](/api-management/implement-tls#skipping-client-ca-announcement) to `true`, Tyk asks for a certificate on every domain. Separate domains then do not stop the dialog.
 
 ### Advanced Server-Side TLS Settings
 
