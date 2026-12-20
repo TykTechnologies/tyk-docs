@@ -1,0 +1,48 @@
+---
+title: "Key Hashing: displayed key hash when searching by Basic Auth username or custom key ID"
+description: "Dashboard Keys search for a Basic Auth key by username (or a custom key ID) opens the key but displays a short 8-character key hash computed with murmur32 from the typed search term, instead of the stored key hash (e.g. a 32-character murmur128 hash). Searching again for the displayed short hash returns no result, while searching for the longer stored hash finds the key. Root cause: the Dashboard's auto-guess key lookup resolves the username via the Gateway, but the Gateway never returns the resolved key ID (SessionState.KeyID is json:"-"), so the Dashboard derives key_hash from the typed input; plain usernames carry no hash-algorithm hint, so HashStr falls back to murmur32. Workaround: use the hash shown when the key is opened from the key list or looked up by its stored (long) hash, or use the key Alias."
+---
+
+## Displayed key hash when searching by Basic Auth username or custom key ID
+
+### Overview
+
+On the Dashboard **Keys** page you can search for a key by its Basic Auth username or by a custom key ID in addition to searching for the key's hash. When a key is opened this way, the **Key hash** shown in the key detail view can differ from the hash under which the key is actually stored.
+
+The displayed value is a short (8 character) hash derived from the text you typed into the search box, not the stored key hash. Searching again for that short hash returns no result, while searching for the longer hash shown in the key list finds the same key.
+
+### Symptom
+
+- Searching **Keys** for a Basic Auth username opens the matching key (for example, a Basic Auth key whose alias is `example_user_2025` and whose username is `example_user`).
+- The key detail view shows **Key ID** `example_user` and a short **Key hash** of 8 hexadecimal characters.
+- Searching for that short hash returns no data.
+- Searching for the longer hash (for example 32 hexadecimal characters for `murmur128`) shown when the key is opened from the key list finds the key.
+- Copying the short hash into Dashboard API calls, analytics filters, or any flow that looks keys up by hash fails.
+
+Viewing, editing and deleting the key still work, because the Gateway resolves the username to the stored key.
+
+### Root Cause
+
+The Dashboard Keys search uses an auto-guess lookup (`auto_guess=true` on `GET /api/keys/{keyId}` and its GraphQL equivalent) that tries the typed value as a plain key ID, as a key hash, and as a username.
+
+1. The Gateway resolves the username or custom key ID to the stored key and returns the session, so the lookup succeeds.
+2. The Dashboard then computes the displayed `key_hash` from the value you typed, not from the resolved key. A plain username or custom key ID is not a generated token, so it carries no hash-algorithm hint and `crypto.HashStr` falls back to `murmur32`, producing an 8-character hexadecimal hash that does not exist in storage.
+3. Keys created with `hash_key_function` (for example `murmur128`) are stored under a hash of the generated token (base64 JSON starting with `ey`), so the real hash is longer and is the one shown when the key is listed or looked up by its own hash.
+
+The Gateway does not return the resolved key ID to the Dashboard, so the Dashboard cannot recompute the correct hash after resolving the username.
+
+### Workaround
+
+- Open the key from the **Keys** list, or search for the stored (longer) hash, and copy the **Key hash** shown there.
+- Alternatively, set an **Alias** on the key and use the alias to identify keys in analytics and reports.
+- Do not reuse the short hash shown after a username or custom key ID search in API calls, analytics filters, or key-management scripts.
+
+### Verification
+
+Confirm the real hash by searching **Keys** for the longer hash shown in the key list: the same key is returned, while the short hash from the username search returns no data.
+
+### Applies To
+
+- Tyk Dashboard and Tyk Gateway with `hash_keys: true` enabled on both.
+- Self-managed and hybrid deployments where Basic Auth keys or custom key IDs exist.
+- Behaviour observed on Dashboard 5.13.1; the relevant lookup code is unchanged on current `master` of the Gateway and Dashboard.
