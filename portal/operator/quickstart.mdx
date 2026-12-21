@@ -1,0 +1,576 @@
+---
+title: "Publish a Product With Tyk Operator"
+description: "Publish an API to Tyk Developer Portal with Tyk Operator. Create a Provider, a Product, a Plan and a Catalogue from Kubernetes manifests, for an API with an auth token or JWT authentication."
+keywords: "Tyk Operator, Developer Portal, quickstart, tutorial, TykPortalProvider, TykPortalProduct, TykPortalPlan, TykPortalCatalogue, TykPortalOAuthProvider, DCR"
+sidebarTitle: "Quickstart"
+type: tutorial
+---
+
+## Introduction
+
+In this tutorial, you publish APIs to Tyk Developer Portal from Kubernetes manifests. Tyk Operator creates the matching objects in the Portal.
+
+The first example publishes an API that uses an auth token. You create an API, a Provider, a Product, a Plan and a Catalogue. The second example publishes an API that uses JWT authentication with Dynamic Client Registration (DCR).
+
+<Note>
+Available from Tyk Operator 1.7.0 and Tyk Developer Portal 1.21.0.
+</Note>
+
+## Before You Begin
+
+- Tyk Operator 1.7.0 or later, connected to Tyk Dashboard and to Tyk Developer Portal with an `OperatorContext` named `pro-with-portal`. See [Connect Tyk Operator to the Portal](/portal/operator/how-to-connect-operator-to-portal).
+- The Portal setting `TYK_PORTAL_ENABLEIDPREGISTRY` set to `true`.
+- A Dashboard API key that the Portal can use, and the ID of your Dashboard Organisation. Set them in the environment variables `DASHBOARD_API_KEY` and `DASHBOARD_ORG_ID`.
+- A Policy tag for the Provider. This tutorial uses `portal`. See [Policy Tags](/portal/operator/publish-to-catalogues#policy-tags).
+- An upstream service for the API. This tutorial uses `http://httpbin.default.svc.cluster.local:8000`.
+
+For the JWT example only:
+
+- Tyk Dashboard and Tyk Gateway 5.17.0 or later.
+- An Identity Provider that supports DCR, set up as described in [Configure Your Identity Provider](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/api-access/dynamic-client-registration#configure-your-identity-provider). Set its discovery address and a registration access token in the environment variables `WELL_KNOWN_URL` and `REGISTRATION_ACCESS_TOKEN`.
+- Two OAuth 2.0 scopes in the Identity Provider, one for the Product and one for the Plan. This tutorial uses `payments` and `bronze`.
+
+The commands use the namespace `default`. All resources must be in one namespace.
+
+## Step 1: Create an API
+
+In this step, you create the API that the Product publishes. Tyk Operator loads the API into Tyk Dashboard.
+
+A Product needs an API that uses authentication. Save this Tyk OAS API definition as `payments-oas.json`:
+
+```json
+{
+  "info": {
+    "title": "Payments API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.0.3",
+  "components": {
+    "securitySchemes": {
+      "authToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization"
+      }
+    }
+  },
+  "security": [
+    {
+      "authToken": []
+    }
+  ],
+  "paths": {},
+  "x-tyk-api-gateway": {
+    "info": {
+      "name": "Payments API",
+      "state": {
+        "active": true
+      }
+    },
+    "upstream": {
+      "url": "http://httpbin.default.svc.cluster.local:8000"
+    },
+    "server": {
+      "listenPath": {
+        "value": "/payments/",
+        "strip": true
+      },
+      "authentication": {
+        "enabled": true,
+        "securitySchemes": {
+          "authToken": {
+            "enabled": true
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Create a ConfigMap from the file, and create the `TykOasApiDefinition`:
+
+```bash
+kubectl create configmap payments-oas --from-file=payments-oas.json -n default
+
+kubectl apply -f - <<EOF
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykOasApiDefinition
+metadata:
+  name: payments-api
+  namespace: default
+spec:
+  contextRef:
+    name: pro-with-portal
+    namespace: default
+  tykOAS:
+    configmapRef:
+      name: payments-oas
+      namespace: default
+      keyName: payments-oas.json
+EOF
+```
+
+The `TykOasApiDefinition` tells Tyk Operator to create the API in Tyk Dashboard. Check that the API loaded:
+
+```bash
+kubectl get tykoasapidefinition payments-api
+```
+
+The column `SYNCSTATUS` must show `Successful`. The API **Payments API** is now in the API list of Tyk Dashboard.
+
+For more about APIs, see [Create an API](/tyk-stack/tyk-operator/create-an-api).
+
+## Step 2: Create a Provider
+
+In this step, you connect the Portal to your Tyk Dashboard. The Provider imports the Policies that have the tag `portal`.
+
+Create a Secret with the Dashboard API key, and the Provider:
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: portal-dashboard-key
+  namespace: default
+stringData:
+  key: "${DASHBOARD_API_KEY}"
+---
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalProvider
+metadata:
+  name: main
+  namespace: default
+spec:
+  contextRef:
+    name: pro-with-portal
+  dashboardURL: http://dashboard-svc-tyk-cp-tyk-dashboard.tyk-cp.svc:3000
+  orgID: "${DASHBOARD_ORG_ID}"
+  dashboardKeySecretRef:
+    name: portal-dashboard-key
+    key: key
+  policiesTags:
+    - portal
+EOF
+```
+
+Check that the Provider is ready:
+
+```bash
+kubectl get tykportalprovider main
+```
+
+The columns `READY`, `SYNCED` and `DASHBOARD` must show `True`.
+
+## Step 3: Create a Product
+
+In this step, you create the Product that API Consumers see. The Portal creates a Policy for it in Tyk Dashboard.
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalProduct
+metadata:
+  name: payments
+  namespace: default
+spec:
+  contextRef:
+    name: pro-with-portal
+  providerRef:
+    name: main
+  isDocumentationOnly: false
+  apiRefs:
+    - kind: TykOasApiDefinition
+      name: payments-api
+  displayName: Payments
+  description: Card and bank payments.
+  content: |
+    <p>Take card and bank payments.</p>
+  tags:
+    - finance
+EOF
+```
+
+## Step 4: Create a Plan
+
+In this step, you create the Plan that sets the rate limit and quota. API Consumers choose a Plan when they request access to a Product.
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalPlan
+metadata:
+  name: bronze
+  namespace: default
+spec:
+  contextRef:
+    name: pro-with-portal
+  providerRef:
+    name: main
+  displayName: Bronze
+  description: Starter tier
+  autoApproveAccessRequests: true
+  rateLimit:
+    rate: 100
+    per: 60
+  quota:
+    max: 10000
+    renewalRate: 3600
+  keyExpiresIn: 0
+  productRefs:
+    - name: payments
+EOF
+```
+
+## Step 5: Create a Catalogue
+
+In this step, you publish the Product and the Plan. This Catalogue is Public, so everyone can see it.
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalCatalogue
+metadata:
+  name: partner
+  namespace: default
+spec:
+  contextRef:
+    name: pro-with-portal
+  displayName: Partner Catalogue
+  slug: partner
+  visibility: Public
+  productRefs:
+    - name: payments
+  planRefs:
+    - name: bronze
+EOF
+```
+
+## Step 6: Check the Result
+
+In this step, you check that Tyk Operator created every object.
+
+```bash
+kubectl get tykportalproviders,tykportalproducts,tykportalplans,tykportalcatalogues
+```
+
+Every resource must show `Ready` as `True`. If a resource is not ready, see [Troubleshoot Portal Resources](/portal/operator/troubleshooting).
+
+Sign in to the Admin Portal to see the result:
+
+- **Products** lists the Product. The Portal names it with the namespace and name of the resource, and a short hash. For this tutorial the name is `default/payments-2241e442`. The card shows the Catalogue and the Plan that the Product belongs to.
+
+<img src="/img/portal/operator/quickstart-products.png" alt="The Products page of the Admin Portal, with the Product default/payments-2241e442 in the Catalogue Partner Catalogue and the Plan Bronze attached" />
+
+- **Plans** lists the Plan **Bronze**, with its quota and rate limit.
+
+<img src="/img/portal/operator/quickstart-plans.png" alt="The Plans page of the Admin Portal, with the Plan Bronze, a quota of 10000 calls per hour and a rate limit of 100 calls per minute" />
+
+- **Catalogues** lists **Partner Catalogue**. The Catalogue is Public and has one Product and one Plan.
+
+<img src="/img/portal/operator/quickstart-catalogues.png" alt="The Catalogues page of the Admin Portal, with the Public Catalogue Partner Catalogue that has one Product and one Plan" />
+
+API Consumers see the Product by its display name on the Live Portal. Open the Live Portal and select **Catalogues**.
+
+<img src="/img/portal/operator/quickstart-live-portal.png" alt="The Product Catalogues page of the Live Portal, with the Payments Product card" />
+
+You can change any manifest and apply it again, and Tyk Operator updates the Portal.
+
+## Publish an API With JWT Authentication
+
+In these steps, you publish a second API that uses JWT authentication. The Portal registers an OAuth 2.0 client in your Identity Provider for each Developer App. See [Dynamic Client Registration](/portal/operator/dynamic-client-registration) for the resources. You reuse the Provider and the Catalogue from the earlier steps.
+
+### Step 1: Create a JWT API
+
+In this step, you create the API that the JWT Product publishes. Save this Tyk OAS API definition as `payments-jwt-oas.json`:
+
+```json
+{
+  "info": {
+    "title": "Payments API (JWT)",
+    "version": "1.0.0"
+  },
+  "openapi": "3.0.3",
+  "components": {
+    "securitySchemes": {
+      "jwtAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    }
+  },
+  "security": [
+    {
+      "jwtAuth": []
+    }
+  ],
+  "paths": {},
+  "x-tyk-api-gateway": {
+    "info": {
+      "name": "Payments API (JWT)",
+      "state": {
+        "active": true
+      }
+    },
+    "upstream": {
+      "url": "http://httpbin.default.svc.cluster.local:8000"
+    },
+    "server": {
+      "listenPath": {
+        "value": "/payments-jwt/",
+        "strip": true
+      },
+      "authentication": {
+        "enabled": true,
+        "securitySchemes": {
+          "jwtAuth": {
+            "enabled": true,
+            "header": {
+              "enabled": true,
+              "name": "Authorization"
+            },
+            "signingMethod": "rsa"
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+The API reads the token from the `Authorization` header. Leave the key source empty. The Portal takes the settings of the Identity Provider from the OAuth 2.0 Provider. When it approves an access request, it adds the scope mappings for the Product's APIs to the Identity Provider Registry of the Dashboard.
+
+Create a ConfigMap from the file, and create the `TykOasApiDefinition`:
+
+```bash
+kubectl create configmap payments-jwt-oas --from-file=payments-jwt-oas.json -n default
+
+kubectl apply -f - <<EOF
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykOasApiDefinition
+metadata:
+  name: payments-jwt-api
+  namespace: default
+spec:
+  contextRef:
+    name: pro-with-portal
+    namespace: default
+  tykOAS:
+    configmapRef:
+      name: payments-jwt-oas
+      namespace: default
+      keyName: payments-jwt-oas.json
+EOF
+```
+
+Check that the API loaded:
+
+```bash
+kubectl get tykoasapidefinition payments-jwt-api
+```
+
+The column `SYNCSTATUS` must show `Successful`.
+
+### Step 2: Create an OAuth 2.0 Provider
+
+In this step, you connect the Portal to your Identity Provider. The OAuth 2.0 Provider also defines the Client Profiles that API Consumers choose from.
+
+Create a Secret with the registration access token, and the OAuth 2.0 Provider:
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: keycloak-registration
+  namespace: default
+stringData:
+  registrationAccessToken: "${REGISTRATION_ACCESS_TOKEN}"
+---
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalOAuthProvider
+metadata:
+  name: keycloak
+  namespace: default
+spec:
+  contextRef:
+    name: pro-with-portal
+  type: Keycloak
+  name: Keycloak (dev realm)
+  wellKnownURL: "${WELL_KNOWN_URL}"
+  registrationTokenSecretRef:
+    name: keycloak-registration
+  clientTypes:
+    - key: web-app
+      name: Web App
+      description: Server-rendered application with a client secret
+      responseTypes:
+        - code
+      grantTypes:
+        - authorization_code
+        - refresh_token
+      tokenEndpointAuthMethod: client_secret_basic
+    - key: native-app
+      name: Native App
+      description: Mobile or desktop application that uses PKCE
+      responseTypes:
+        - code
+      grantTypes:
+        - pkce
+      tokenEndpointAuthMethod: none
+EOF
+```
+
+Check that the OAuth 2.0 Provider is ready:
+
+```bash
+kubectl get tykportaloauthprovider keycloak
+```
+
+The column `READY` must show `True`.
+
+### Step 3: Create a Product
+
+In this step, you create the Product for the JWT API, with DCR turned on. API Consumers choose one of the Client Profiles when they request access.
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalProduct
+metadata:
+  name: payments-jwt
+  namespace: default
+spec:
+  contextRef:
+    name: pro-with-portal
+  providerRef:
+    name: main
+  isDocumentationOnly: false
+  apiRefs:
+    - kind: TykOasApiDefinition
+      name: payments-jwt-api
+  displayName: Payments (JWT)
+  description: Card and bank payments with JWT authentication.
+  content: |
+    <p>Take card and bank payments.</p>
+  dcrEnabled: true
+  dcrClientTypeRefs:
+    - oauthProviderName: keycloak
+      key: web-app
+    - oauthProviderName: keycloak
+      key: native-app
+EOF
+```
+
+### Step 4: Create a Plan
+
+In this step, you create the Plan for the JWT Product. The Plan has its own OAuth 2.0 scope, `jwtScope`.
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalPlan
+metadata:
+  name: bronze-jwt
+  namespace: default
+spec:
+  contextRef:
+    name: pro-with-portal
+  providerRef:
+    name: main
+  displayName: Bronze (JWT)
+  description: Starter tier
+  autoApproveAccessRequests: true
+  jwtScope: bronze
+  rateLimit:
+    rate: 100
+    per: 60
+  quota:
+    max: 10000
+    renewalRate: 3600
+  keyExpiresIn: 0
+  productRefs:
+    - name: payments-jwt
+EOF
+```
+
+### Step 5: Set the Scope of the Product
+
+`TykPortalProduct` has no field for the OAuth 2.0 scope of a Product, so set it in the Admin Portal:
+
+1. Sign in to the Admin Portal and select **Products**.
+2. Open the Product `default/payments-jwt-a61b6f0c`.
+3. In **App Registration Configs**, select the **Dynamic Client Registration** tab.
+4. Enter the scope `payments`, and select **Save Changes**.
+
+Tyk Operator keeps this scope when it updates the Product. See [Configure the Product for DCR](/portal/api-products#configure-the-product-for-dcr).
+
+### Step 6: Add the Product and Plan to the Catalogue
+
+In this step, you publish the JWT Product and Plan. Apply the Catalogue again with both Products and both Plans:
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalCatalogue
+metadata:
+  name: partner
+  namespace: default
+spec:
+  contextRef:
+    name: pro-with-portal
+  displayName: Partner Catalogue
+  slug: partner
+  visibility: Public
+  productRefs:
+    - name: payments
+    - name: payments-jwt
+  planRefs:
+    - name: bronze
+    - name: bronze-jwt
+EOF
+```
+
+### Step 7: Check the Result
+
+```bash
+kubectl get tykportaloauthproviders,tykportalproducts,tykportalplans,tykportalcatalogues
+```
+
+Every resource must show `Ready` as `True`. If a resource is not ready, see [Troubleshoot Portal Resources](/portal/operator/troubleshooting).
+
+The Plan approves access requests automatically. When an API Consumer requests access to **Payments (JWT)**, they choose the Client Profile **Web App** or **Native App**. The Portal then registers an OAuth 2.0 client in your Identity Provider.
+
+## Clean Up
+
+Delete the Catalogue, Plan and Product, and then the Provider. Tyk Operator waits for the resources that depend on each other, so the order is not important.
+
+```bash
+kubectl delete tykportalcatalogue partner
+kubectl delete tykportalplan bronze
+kubectl delete tykportalproduct payments
+kubectl delete tykportalprovider main
+kubectl delete tykoasapidefinition payments-api
+```
+
+If you did the JWT steps, delete these resources too:
+
+```bash
+kubectl delete tykportalplan bronze-jwt
+kubectl delete tykportalproduct payments-jwt
+kubectl delete tykportaloauthprovider keycloak
+kubectl delete tykoasapidefinition payments-jwt-api
+kubectl delete secret keycloak-registration
+```
+
+Deleting an OAuth 2.0 Provider also deletes its credentials and its record in the Identity Provider Registry of the Dashboard. See [Delete and Move Portal Resources](/portal/operator/delete-and-move-resources).
+
+Deleting a Provider also deletes its Products and Plans in the Portal. See [Delete and Move Portal Resources](/portal/operator/delete-and-move-resources).
+
+## Next Steps
+
+- [Publish to Catalogues](/portal/operator/publish-to-catalogues)
+- [Use Dynamic Client Registration](/portal/operator/dynamic-client-registration)
+- [Manage Organisations and Teams](/portal/operator/organisations-and-teams)

@@ -1,0 +1,224 @@
+---
+title: "Use Dynamic Client Registration With Tyk Operator"
+description: "Manage OAuth 2.0 Providers and their Client Profiles in Tyk Developer Portal with the TykPortalOAuthProvider resource, and link them to Products for Dynamic Client Registration."
+keywords: "Tyk Operator, Developer Portal, TykPortalOAuthProvider, Dynamic Client Registration, DCR, Keycloak, Okta, Gluu"
+sidebarTitle: "Dynamic Client Registration"
+type: concept
+---
+
+## Introduction
+
+With [Dynamic Client Registration](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/api-access/dynamic-client-registration) (DCR), the Portal registers an OAuth 2.0 client in your Identity Provider for each Developer App. It registers the client when an access request is approved.
+
+DCR uses two Portal objects:
+
+- An OAuth 2.0 Provider is the Portal record of an external Identity Provider, such as Keycloak, Gluu or Okta.
+- A Client Profile (sometimes called a **client type**) is a template of client settings. API Consumers choose one when they request access to a Product, for example "Web App" or "Native App". It sets the response types, grant types and token endpoint authentication method of each registered client.
+
+DCR uses three Tyk Operator resources:
+
+1. `TykPortalOAuthProvider` declares an OAuth 2.0 Provider and its Client Profiles.
+2. `TykPortalProduct` turns on DCR for a Product.
+3. `TykPortalPlan` sets the OAuth 2.0 scope of a Plan.
+
+This page describes the first resource, and the DCR settings of the other two.
+
+<Note>
+Available from Tyk Operator 1.7.0 and Tyk Developer Portal 1.21.0.
+</Note>
+
+Before you create these resources, [connect Tyk Operator to the Portal](/portal/operator/how-to-connect-operator-to-portal).
+
+## OAuth 2.0 Providers
+
+The Portal uses an [OAuth 2.0 Provider](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/api-access/dynamic-client-registration#configure-oauth-2-0-providers) to register OAuth 2.0 clients in your Identity Provider. It holds:
+
+- The address of the Identity Provider.
+- The registration access token that lets the Portal register clients.
+- The Client Profiles that API Consumers choose from.
+
+`TykPortalOAuthProvider` declares an OAuth 2.0 Provider and its Client Profiles.
+
+```yaml
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalOAuthProvider
+metadata:
+  name: keycloak
+spec:
+  contextRef:
+    name: pro-with-portal
+  type: Keycloak
+  name: Keycloak (dev realm)
+  wellKnownURL: https://keycloak.example.com/realms/dev/.well-known/openid-configuration
+  registrationTokenSecretRef:
+    name: keycloak-registration
+  clientTypes:
+    - key: web-app
+      name: Web App
+      description: Server-rendered application with a client secret
+      responseTypes:
+        - code
+      grantTypes:
+        - authorization_code
+        - refresh_token
+      tokenEndpointAuthMethod: client_secret_basic
+```
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `contextRef` | No | The `OperatorContext` that connects the resource to the Portal. If you omit it, Tyk Operator uses its default connection. Immutable. |
+| `type` | Yes | `Keycloak`, `Gluu`, `Okta` or `Other`. |
+| `name` | No | The name in the Portal. At most 255 characters. The default is `<namespace>-<name>`. |
+| `wellKnownURL` | Yes | The OpenID Connect discovery address of the Identity Provider. See [Identity Provider Connection](#identity-provider-connection). |
+| `registrationTokenSecretRef` | Yes | The `name` of a Secret in the same namespace, and an optional `key`. See [Registration Access Token](#registration-access-token). |
+| `clientTypes` | Yes | The Client Profiles that API Consumers choose from. See [Client Profiles](#client-profiles). |
+| `insecureSkipVerify` | No | Turns off the TLS check for the calls from the Portal to the Identity Provider. Use it for testing only. |
+| `scopeClaimName` | No | The JWT claim that Tyk Gateway reads scopes from. The default is `scope`. See [Scope Claim](#scope-claim). |
+
+Problems that depend on the Portal or the Identity Provider appear as a reason on the resource. See [Troubleshoot Portal Resources](/portal/operator/troubleshooting#oauth-2-0-providers).
+
+<Note>
+`Ready` shows that the Portal accepted the record. It does not show that the Dashboard has it. The Portal sends the record to the Dashboard when you create the OAuth 2.0 Provider or change its address or scope claim. It writes a failure to its log. A rename does not reach the Dashboard.
+</Note>
+
+### Identity Provider Connection
+
+The OAuth 2.0 Provider connects the Portal to your Identity Provider with two settings. These are the discovery address of the Identity Provider and the registration access token.
+
+#### Discovery Address
+
+`wellKnownURL` is the OpenID Connect discovery address of the Identity Provider. It must be an `http` or `https` address that the Portal can reach. The Portal fetches it when you set or change it.
+
+The discovery document names the issuer and the JWKS address of the Identity Provider. Each combination of issuer and JWKS address can back only one OAuth 2.0 Provider.
+
+#### Registration Access Token
+
+The Portal needs a [registration access token](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/api-access/dynamic-client-registration#configure-your-identity-provider) to register OAuth 2.0 clients in your Identity Provider. You create the token in the Identity Provider.
+
+You give the token to Tyk Operator in a Secret in the namespace of the resource, and name the Secret in `registrationTokenSecretRef`. The default key is `registrationAccessToken`:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: keycloak-registration
+stringData:
+  registrationAccessToken: <registration-access-token>
+```
+
+Tyk Operator sends the token to the Portal each time it writes the OAuth 2.0 Provider, and whenever the Secret changes. To rotate the token, update the Secret. You do not need to edit the resource or restart Tyk Operator.
+
+Tyk Operator does not read the token back from the Portal, so it cannot appear in a status, a log or an error.
+
+If the Secret is missing, or has no usable value under the key, the resource shows `Ready=False` with the reason `RegistrationTokenUnavailable`. Tyk Operator then sends nothing.
+
+### Client Profiles
+
+A Client Profile describes one kind of application that API Consumers register, such as a web application or a native app. The Portal uses it to set the response types, grant types and token endpoint authentication method of the OAuth 2.0 client that it registers.
+
+You list the Client Profiles of an OAuth 2.0 Provider in `clientTypes`. The list has 1 to 100 entries.
+
+```yaml
+spec:
+  clientTypes:
+    - key: web-app
+      name: Web App
+      description: Server-rendered application with a client secret
+      responseTypes:
+        - code
+      grantTypes:
+        - authorization_code
+        - refresh_token
+      tokenEndpointAuthMethod: client_secret_basic
+    - key: native-app
+      name: Native App
+      description: Mobile or desktop application that uses PKCE
+      responseTypes:
+        - code
+      grantTypes:
+        - pkce
+      tokenEndpointAuthMethod: none
+```
+
+Each Client Profile takes these fields:
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `key` | Yes | The identity of the Client Profile. Products refer to it by this key. A different `key` is a different Client Profile. It has 1 to 63 lowercase letters, digits or hyphens, starting and ending with a letter or digit. |
+| `name` | No | The name that API Consumers see. The default is the key. Two Client Profiles can have the same `name`. |
+| `description` | No | Helps API Consumers choose a Client Profile. The Live Portal shows it beside the Client Profile when they request access, and again in the details of their credential. |
+| `responseTypes` | Yes | At least one of `code`, `token`, `id_token` or `none`. The order has no meaning. |
+| `grantTypes` | Yes | At least one of `authorization_code`, `pkce`, `client_credentials`, `device_code`, `refresh_token`, `password` or `implicit`. The order has no meaning. |
+| `tokenEndpointAuthMethod` | No | `client_secret_basic`, `client_secret_post` or `none`. Use `none` for a public client that uses PKCE. The Admin Portal labels this option `pkce`. If you omit it, the default of the Identity Provider applies. |
+| `oktaAppType` | No | `web`, `native`, `browser` or `service`. Allowed only when `type` is `Okta`. |
+
+#### Removing a Client Profile
+
+If you remove a Client Profile from the list, Tyk Operator removes it from the Portal. If a Product [is using the Client Profile](/portal/operator/publish-to-catalogues#dynamic-client-registration), the Portal refuses the removal. The Client Profile stays, and the OAuth 2.0 Provider shows `Ready=False` with the reason `ClientTypeInUse`. The message names the Client Profile and the Products.
+
+To continue, take any one of these actions in each affected Product's resource:
+
+- Remove the reference from `dcrClientTypeRefs`.
+- Point the reference to another key.
+- Set `dcrEnabled: false`.
+- Delete the Product.
+
+Tyk Operator removes the Client Profile as soon as no Product uses it. It notices a change to a `TykPortalProduct` at once. For any other Product, it notices at the next check.
+
+Removing a Client Profile does not affect the apps that API Consumers have already registered with it. Their credentials keep working. If an API Consumer later deletes such an app, the Portal leaves its client in the Identity Provider. To avoid this, revoke those apps before you remove the Client Profile. Otherwise, remove their clients from the Identity Provider yourself.
+
+### Scope Claim
+
+The `scopeClaimName` field sets the JWT claim that Tyk Gateway reads scopes from. If you leave it empty, Tyk Gateway reads the claim `scope`.
+
+- Keycloak sends `scope`.
+- Okta and Microsoft Entra send `scp`, so set `scopeClaimName: scp` for them.
+
+If the token does not carry the named claim, Tyk Gateway does not map scopes to Policies. If the token carries the claim but no scope matches, the scope mapping selects nothing. In both cases, the request continues with the base or default Policy of the API. If the API has none, Tyk Gateway refuses it with a `403` error.
+
+## Products
+
+A `TykPortalProduct` uses DCR when `dcrEnabled` is `true`. It refers to Client Profiles in `dcrClientTypeRefs`, by the name of the OAuth 2.0 Provider and the `key` of the Client Profile. The [Product reference](/portal/operator/publish-to-catalogues#dynamic-client-registration) describes these fields.
+
+### Product Scope
+
+The Gateway determines an API client's access rights from the scopes in the token that the Identity Provider issues. A Product that uses DCR needs an OAuth 2.0 scope, which is mapped to the Policy of the Product in the Identity Provider Registry.
+
+`TykPortalProduct` has no field for the scope, so set it in the Admin Portal. See [Configure the Product for DCR](/portal/api-products#configure-the-product-for-dcr). Tyk Operator keeps that scope when it updates the Product.
+
+The scope must also exist in the Identity Provider before API Consumers request access; Tyk does not manage this step.
+
+### How Tyk Operator Writes the Product
+
+Tyk Operator writes the Product when the OAuth 2.0 Provider is ready. Until then, the Product shows `ResolvedRefs=False`, and Tyk Operator sends nothing to the Portal.
+
+Tyk Operator attaches Client Profiles before it turns DCR on, and detaches them after it turns DCR off. A Product never has DCR on with no Client Profiles.
+
+You can change a key on the OAuth 2.0 Provider and on the Product in one apply. Briefly, the Product shows `Ready=False` with the reason `RefNotReady` or `ClientTypeNotFound`. It then returns to `Ready`.
+
+## Plans
+
+The Gateway determines an API client's consumption limits from the scopes in the token that the Identity Provider issues. A Plan to be used with DCR needs an OAuth 2.0 scope. This is mapped to the Policy of the Plan in the Identity Provider Registry.
+
+Set `jwtScope` in a [`TykPortalPlan`](/portal/operator/publish-to-catalogues#plans) to the scope that a token must carry to use the Plan. The scope must also exist in the Identity Provider before API Consumers request access; Tyk does not manage this step.
+
+## Resource Names
+
+Tyk Operator finds each record by its custom ID, which the Portal API calls the `CID`. It derives the custom ID of an OAuth 2.0 Provider from the namespace and name of the resource. It derives the custom ID of a Client Profile from the namespace, the name of the resource and the `key` of the Client Profile.
+
+## Changes Made Outside Kubernetes
+
+Tyk Operator makes the OAuth 2.0 Provider and its Client Profiles match the resource. Change them in that resource, not in the Admin Portal. Tyk Operator checks every 15 minutes by default. To change the interval, see [Connect Tyk Operator to the Portal](/portal/operator/how-to-connect-operator-to-portal#tyk-operator-portal-settings).
+
+If you change them in the Admin Portal, Tyk Operator behaves as follows:
+
+- If you add a Client Profile, Tyk Operator removes it at its next check. Credentials that the Portal already issued through it keep working, and their clients stay registered in the Identity Provider.
+- If the Portal then holds the maximum of 1000 Client Profiles, Tyk Operator writes no Client Profile. The OAuth 2.0 Provider shows `Ready=False` with the reason `ClientTypeListTruncated`. The resource allows 100, so someone added Client Profiles in the Admin Portal.
+- If you attach or detach a Client Profile of a Product, Tyk Operator reverses the change.
+
+## Next Steps
+
+- [Publish a Product With Tyk Operator](/portal/operator/quickstart): a step-by-step example that includes a JWT API with DCR.
+- [Publish to Catalogues](/portal/operator/publish-to-catalogues): the Product and Plan fields.
+- [Troubleshoot Portal Resources](/portal/operator/troubleshooting): the reasons that an OAuth 2.0 Provider shows.
+- [Delete and Move Portal Resources](/portal/operator/delete-and-move-resources): what happens when you delete an OAuth 2.0 Provider.
