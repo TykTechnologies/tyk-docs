@@ -37,7 +37,15 @@ Each release note lists the Docker images for the release in the **Downloads** s
 
 The Golang row in the **3rd Party Dependencies & Tools** table gives the full Go version that the release is built with, for example `1.26.11`. The **Compatible Versions** column keeps the minor version, for example `1.26`.
 
-- Get the version from the published image after the release. Extract the binary and run `go version` on it:
+- Get the version from the published image after the release. First add the image digest to the pull command (see [Docker Image Digests](#docker-image-digests)). Then run the check script. It reads the Go version from the image layers through the registry API, so you do not have to pull the image:
+
+  ```bash
+  python scripts/check_go_versions.py --changed-since "$(git merge-base HEAD origin/main)"
+  ```
+
+  The script prints the Go version of each pinned image in the changed release sections, for example `Go 1.27.5 (/opt/tyk-gateway/tyk), release notes say 1.27`. Write that version in the Golang row and run the script again until it passes. CI runs the same check on the PR.
+
+- Do not pull the full image to run `go version` on the binary. The Dashboard image is large, and the pull can take more than 10 minutes. Use this only if the script cannot read the image:
 
   ```bash
   id=$(docker create tykio/tyk-gateway:<tag>)
