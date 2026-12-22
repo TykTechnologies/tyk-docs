@@ -1,0 +1,402 @@
+---
+title: "Upstream Discovery"
+description: "Use service discovery or DNS discovery to supply Tyk Gateway's load balancing target list at runtime"
+keywords: "upstream discovery, service discovery, DNS discovery, load balancing, Consul, etcd, Eureka, Kubernetes, gRPC, h2c"
+sidebarTitle: "Upstream Discovery"
+canonical: "https://tyk.io/docs/planning-for-production/ensure-high-availability/service-discovery"
+noindex: true
+robots: "noindex, follow"
+---
+
+## Introduction
+
+Tyk Gateway can discover upstream addresses at runtime, instead of using a fixed target list. When you add, remove or replace upstream instances, Tyk Gateway sends traffic to the new set of addresses. You don't need to change or reload the API.
+
+Tyk Gateway offers two ways to discover upstream addresses:
+
+| | Service discovery | DNS discovery |
+| :-- | :-- | :-- |
+| Availability | All supported versions | From Tyk 5.16.0 |
+| Source of addresses | A service registry, such as Consul, etcd or Eureka | DNS records for the upstream hostname |
+| Supported upstreams | Any scheme | Cleartext HTTP/2 (`h2c://`) only |
+| Load balancing | Optional | Required |
+| Typical use | Services registered in a service registry | gRPC services behind a Kubernetes headless Service |
+
+An API can use only one of these methods at a time.
+
+If you use a service mesh, the mesh can do service discovery instead; see [Service Mesh Discovery](#service-mesh-discovery).
+
+
+## Registry-Based Service Discovery
+
+With registry-based service discovery, Tyk Gateway queries a third-party service registry, such as Consul, etcd or Eureka, to find the upstream addresses for an API. It reads the addresses from the JSON response of the registry. You can use them as a single upstream URL or as the load balancing target list.
+
+We recommend using registry-based service discovery together with [circuit breakers](/5.16/planning-for-production/ensure-high-availability/circuit-breakers). A circuit breaker quickly detects an upstream that has failed, and service discovery then supplies the replacement addresses.
+
+### How Service Discovery Works
+
+Tyk Gateway calls the query endpoint of the registry and extracts each upstream address from the response. It caches the result and queries the registry again when the cache expires or if a request to the upstream times out.
+
+If the query fails, Tyk Gateway sends requests to the upstream URL configured in the API definition. If the registry returns an empty list, Tyk Gateway keeps using the last list that it received.
+
+### Configure in Tyk Dashboard
+
+In the API designer, open the **Upstream** section of your API and enable **Service discovery**.
+
+Select a preset for your registry to fill in the response settings automatically, or select **Custom**. Then enter the **Service query endpoint**. Use **Advanced settings** to change how Tyk Gateway reads the response from the registry.
+
+<img src="/img/api-management/upstream-discovery/service-discovery-settings.png" alt="Service discovery settings in the Upstream section of the Tyk OAS API designer, with Advanced settings expanded" />
+
+### Configure in the API Definition
+
+Configure service discovery in the `upstream.serviceDiscovery` section of the Tyk Vendor Extension:
+
+```yaml
+x-tyk-api-gateway:
+  upstream:
+    url: "http://fallback.example.com"
+    loadBalancing:
+      enabled: true
+    serviceDiscovery:
+      enabled: true
+      queryEndpoint: "http://consul.example.com:8500/v1/catalog/service/users"
+      endpointReturnsList: true
+      useTargetList: true
+      dataPath: "Address"
+      portDataPath: "ServicePort"
+      cache:
+        enabled: true
+        timeout: 30
+```
+
+| Field | Description |
+| :-- | :-- |
+| `enabled` | Set to `true` to enable service discovery. |
+| `queryEndpoint` | The URL that Tyk Gateway calls to get the upstream addresses from the registry. |
+| `dataPath` | The path to the hostname in the response, for example `node.value`. |
+| `portDataPath` | The path to the port, if the registry returns it separately from the hostname. Tyk Gateway adds the port to the hostname. The hostname must not end with a slash or a path. |
+| `useNestedQuery` | Set to `true` if the registry returns the address data as a string that contains JSON. Tyk Gateway decodes the string at `parentDataPath`, then applies `dataPath` and `portDataPath` to the result. |
+| `parentDataPath` | With `useNestedQuery`, the path to the string that contains JSON. Without `useNestedQuery`, and with `useTargetList`, the path to the array of upstream instances in the response. |
+| `endpointReturnsList` | Set to `true` if the response is a JSON array instead of an object. |
+| `useTargetList` | Set to `true` to use every address in the response as the load balancing target list. If `false`, Tyk Gateway uses only one address. Enable [load balancing](/5.16/planning-for-production/ensure-high-availability/load-balancing#load-balancing) when you set this to `true`. |
+| `targetPath` | A path to add to each discovered address, for example `/api/v1`. Use this if the registry returns only a hostname and port. |
+| `cache.enabled` | Set to `true` to use a configurable cache timeout. |
+| `cache.timeout` | How long, in seconds, Tyk Gateway caches the addresses before it queries the registry again. |
+
+<Note>
+If `cache.enabled` is `false`, or `cache.timeout` is `0`, Tyk Gateway caches the addresses for the default time in its configuration. Set this with [`service_discovery.default_cache_timeout`](/5.16/tyk-oss-gateway/configuration#service_discovery-default_cache_timeout). The default is 120 seconds.
+</Note>
+
+If using Tyk Classic, configure the equivalent settings in `proxy.service_discovery`. See the [Tyk Classic API definition reference](/5.16/api-management/gateway-config-tyk-classic#param-proxy-service-discovery) for full details of the field names.
+
+### Examples
+
+These examples show the `serviceDiscovery` settings for some common registries. Add `enabled: true` and your `queryEndpoint` to each example.
+
+<Tabs>
+<Tab title="Consul">
+
+The Consul catalog API returns an array of service instances:
+
+```yaml
+serviceDiscovery:
+  endpointReturnsList: true
+  useTargetList: true
+  dataPath: "Address"
+  portDataPath: "ServicePort"
+```
+
+</Tab>
+<Tab title="etcd">
+
+For a key that holds a single URL:
+
+```yaml
+serviceDiscovery:
+  dataPath: "node.value"
+```
+
+For a key that holds a JSON string with separate hostname and port values, such as `{"hostname": "http://httpbin.org", "port": "80"}`:
+
+```yaml
+serviceDiscovery:
+  useNestedQuery: true
+  parentDataPath: "node.value"
+  dataPath: "hostname"
+  portDataPath: "port"
+```
+
+</Tab>
+<Tab title="Eureka">
+
+The query endpoint must return JSON. Eureka returns XML by default. Tyk Gateway sends the query as a plain `GET` request with no extra headers, so it can't ask Eureka for JSON. To get JSON, put a separate API in front of Eureka. This API adds an `Accept: application/json` header to each request.
+
+**Step 1: Create an API in Front of Eureka**
+
+Create an API that proxies requests to the applications endpoint of your Eureka server. Add the `Accept` header with an [API-level request header transform](/5.16/api-management/traffic-transformation/request-headers#api-level-transform):
+
+```yaml
+x-tyk-api-gateway:
+  server:
+    listenPath:
+      value: /eureka/
+      strip: true
+  upstream:
+    url: "http://eureka.example.com:8761/eureka/apps/"
+  middleware:
+    global:
+      transformRequestHeaders:
+        enabled: true
+        add:
+          - name: Accept
+            value: application/json
+```
+
+Tyk Gateway sends no API key or other authorization header with the query, so don't enable header-based authentication on this API. Anyone who can reach this API can read your Eureka registry, so limit access to it. For example, set `server.ipAccessControl.enabled` to `true` and add the addresses of your Tyk Gateway instances to `server.ipAccessControl.allow`. The path of the applications endpoint depends on your Eureka server. For details, see [Eureka REST operations](https://github.com/Netflix/eureka/wiki/Eureka-REST-operations).
+
+**Step 2: Check the Response**
+
+Send a request for your application through the new API. This example requests the `ROUTE` application:
+
+```bash
+curl http://tyk-gateway.example.com:8080/eureka/ROUTE
+```
+
+Eureka returns the instances of the application as JSON. This shortened example shows two instances:
+
+```json
+{
+  "application": {
+    "name": "ROUTE",
+    "instance": [
+      {
+        "hostName": "ip-172-31-57-136",
+        "status": "UP",
+        "port": {
+          "@enabled": "true",
+          "$": "60565"
+        }
+      },
+      {
+        "hostName": "ip-172-31-13-37",
+        "status": "UP",
+        "port": {
+          "@enabled": "true",
+          "$": "50045"
+        }
+      }
+    ]
+  }
+}
+```
+
+**Step 3: Configure Service Discovery**
+
+In the API that uses the discovered upstream, set the query endpoint to the URL from step 2:
+
+```yaml
+serviceDiscovery:
+  enabled: true
+  queryEndpoint: "http://tyk-gateway.example.com:8080/eureka/ROUTE"
+  useTargetList: true
+  parentDataPath: "application.instance"
+  dataPath: "hostName"
+  portDataPath: "port.$"
+```
+
+Tyk Gateway reads each item in the `application.instance` array. It takes the hostname from `hostName` and the port from `port.$`. It doesn't check the `status` field, so the target list also contains instances that aren't `UP`. For the response in step 2, the target list is `ip-172-31-57-136:60565` and `ip-172-31-13-37:50045`.
+
+Eureka returns no scheme in `hostName`, so Tyk Gateway also adds `http://` to each target for an HTTP API.
+
+</Tab>
+<Tab title="Mesosphere">
+
+```yaml
+serviceDiscovery:
+  useTargetList: true
+  parentDataPath: "tasks"
+  dataPath: "host"
+  portDataPath: "ports"
+```
+
+</Tab>
+<Tab title="ZooKeeper">
+
+ZooKeeper doesn't have a REST API. Use a REST server for ZooKeeper, such as [ZooREST](https://github.com/Difrex/zoorest), as the query endpoint. Add `+json` to the key in the query endpoint to get a JSON response:
+
+```bash
+curl http://zoorest:8889/v1/get/zk_tyk+json
+```
+
+```json
+{
+  "data": {
+    "path": "httpbin.org"
+  },
+  "error": "",
+  "path": "/zk_tyk",
+  "state": "OK",
+  "zkstat": {}
+}
+```
+
+```yaml
+serviceDiscovery:
+  dataPath: "data.path"
+```
+
+</Tab>
+</Tabs>
+
+## DNS Discovery
+
+<Note>
+Available from Tyk 5.16.0
+</Note>
+
+Tyk Gateway can resolve an upstream hostname through DNS and load balance across every address it returns.
+
+### When to Use DNS Discovery
+
+gRPC uses HTTP/2, which carries many requests over one long-lived connection. If the upstream is a Kubernetes Service, Tyk Gateway opens this connection to one pod and sends every request over it. The other pods receive no traffic, and new pods from autoscaling stay idle.
+
+DNS discovery solves this. Tyk Gateway resolves the upstream hostname at a regular interval and uses every address as a load balancing target. It picks up added and removed pods at the next lookup, so you don't need to reload the API.
+
+DNS discovery works with any cleartext HTTP/2 (`h2c://`) upstream, such as a gRPC service.
+
+### Requirements
+
+To use DNS discovery:
+
+- Use the `h2c://` scheme and a hostname in the upstream URL.
+- Enable [load balancing](/5.16/planning-for-production/ensure-high-availability/load-balancing#load-balancing).
+- Disable [registry-based service discovery](#registry-based-service-discovery).
+- Make sure that the hostname resolves to the address of each upstream instance.
+
+Tyk Dashboard and the Tyk Gateway API reject an API definition that enables DNS discovery without load balancing, or together with registry-based service discovery.
+
+DNS discovery doesn't support TLS upstreams (`https://`), IP addresses or `localhost`. It supplies the target list, and the load balancer distributes requests across it.
+
+In Kubernetes, use a [headless Service](https://kubernetes.io/docs/concepts/services-networking/service/#headless-services) (`clusterIP: None`). A standard Service resolves to a single cluster IP, so every request still reaches the same pod.
+
+### Configuration
+
+Configure DNS discovery in the `upstream.dnsDiscovery` section of the Tyk Vendor Extension:
+
+```yaml
+x-tyk-api-gateway:
+  upstream:
+    url: "h2c://my-grpc-svc.my-namespace.svc.cluster.local:9002"
+    loadBalancing:
+      enabled: true
+    dnsDiscovery:
+      enabled: true
+      refreshInterval: 10s
+      staleTTL: 60s
+      connectionDraining:
+        enabled: true
+        timeout: 30s
+```
+
+You don't need to configure load balancing targets. DNS discovery provides them.
+
+| Field | Default | Description |
+| :-- | :-- | :-- |
+| `enabled` | `false` | Uses the addresses of the upstream hostname as the load balancing target list. |
+| `refreshInterval` | `30s` | How often to resolve the hostname. A new upstream instance receives traffic at most this long after it appears in DNS. Minimum `5s`. |
+| `staleTTL` | No limit | How long to keep using the last known addresses while DNS lookups fail. After this time, requests fail with `503` until a lookup succeeds. If empty or `0`, the last known addresses stay in use until the resolver answers. Must not be negative. |
+| `connectionDraining.enabled` | `false` | Closes connections to an address that DNS no longer returns, after `timeout`. If `false`, these connections close when they become idle. |
+| `connectionDraining.timeout` | `30s` (when draining is enabled) | How long connections to a removed address stay open when draining is enabled. If empty or `0`, Tyk Gateway uses `30s`. Set this to the shutdown grace period of the upstream, such as the pod's `terminationGracePeriodSeconds`. Must not be negative. |
+
+Durations use a human-readable format, such as `30s` or `2m`.
+
+If using Tyk Classic, configure the equivalent settings in `proxy.dns_discovery`. See the [Tyk Classic API definition reference](/5.16/api-management/gateway-config-tyk-classic#param-proxy-dns-discovery) for full details of the field names.
+
+<Note>
+The Tyk Dashboard API designer doesn't have fields for DNS discovery. To configure it, select **Actions > View API definition** and edit the API definition directly.
+</Note>
+
+### How DNS Discovery Works
+
+**Request Distribution:** at each lookup, Tyk Gateway builds the target list from the addresses that DNS returns. The load balancer then rotates requests across these addresses. APIs that use the same hostname share one lookup.
+
+**Host Header:** Tyk Gateway connects to each discovered address. It sends the hostname from the upstream URL as the Host (HTTP/2 `:authority`) of each request. The upstream receives the service name in every request.
+
+**No Addresses Available:** until the first lookup succeeds, requests fail with `503 Service Unavailable` and the message `all hosts are down`. The same happens when DNS returns no addresses twice in a row, for example when a Kubernetes Service has no ready pods. Tyk Gateway ignores a single empty answer, so a short gap doesn't stop traffic. It never falls back to the upstream URL.
+
+**DNS Resolver Unavailable:** if DNS lookups fail, Tyk Gateway keeps using the last known addresses. When `staleTTL` expires, requests fail with `503` until a lookup succeeds. Each API uses the `staleTTL` value in its API definition, even when APIs share a hostname.
+
+**Removed Addresses:** when DNS no longer returns an address, Tyk Gateway sends no new requests to it after the next lookup. Open connections to the address, such as long-lived gRPC streams, stay open until they become idle. If you enable connection draining, they close when the drain timeout expires.
+
+### Troubleshooting
+
+Tyk Gateway logs every DNS discovery event with the prefix `[DNS DISCOVERY]`. Search the Tyk Gateway log for this prefix to see what happens to an API.
+
+**Check That DNS Discovery Is Active**
+
+When Tyk Gateway loads an API that uses DNS discovery, it logs this message at `info` level:
+
+```
+[PROXY] [DNS DISCOVERY] Sourcing the target list from DNS
+```
+
+The log line also shows the `host`, `refresh_interval`, `stale_ttl` and `drain_timeout` that Tyk Gateway uses.
+
+**Common Problems**
+
+| Symptom | Log message | Cause and solution |
+| :-- | :-- | :-- |
+| All requests go to one pod | None | The Kubernetes Service isn't headless, so DNS returns one cluster IP. Set `clusterIP: None` on the Service. |
+| DNS discovery isn't used, and requests go to the upstream URL | `DNS discovery only supports h2c upstreams`, `DNS discovery does not support TLS upstreams` or `DNS discovery needs a resolvable hostname` | The upstream URL doesn't use the `h2c://` scheme with a hostname. Change the upstream URL. |
+| DNS discovery isn't used, and requests go to the upstream URL | `dns_discovery requires enable_load_balancing` | Load balancing is off. Enable load balancing in the API definition. |
+| DNS discovery isn't used, and requests use service discovery | `dns_discovery and service_discovery both supply the target list` | Both methods are on. Turn off the method that you don't need. |
+| Requests fail with `503` and `all hosts are down` | `Upstream hostname did not resolve at load` or `No addresses resolved yet` | Tyk Gateway hasn't completed a DNS lookup since it loaded the API. Make sure that Tyk Gateway can reach the DNS resolver. |
+| Requests fail with `503` and `all hosts are down` | None | DNS returns no addresses for the hostname. For example, the hostname doesn't exist, or the Service has no ready pods. Check the hostname and the pods. |
+| Requests fail with `503` and `all hosts are down` | `Lookups failing past stale_ttl` | Tyk Gateway can't reach the DNS resolver, and `staleTTL` has expired. Check the DNS resolver. To keep the last known addresses for longer, increase `staleTTL`. |
+| New pods take time to receive traffic | None | Tyk Gateway finds new pods at the next lookup. To find them sooner, decrease `refreshInterval`, to a minimum of `5s`. |
+| Long-lived streams stay on a pod after Kubernetes removes it | None | Connection draining is off, so the streams stay open until they become idle. Enable `connectionDraining`. |
+
+## Service Mesh Discovery
+
+If you use a service mesh, the mesh can do service discovery instead of Tyk Gateway. Tyk Gateway sends requests to the mesh, and the mesh routes each request to the correct service instance. You don't need to enable service discovery or DNS discovery in the API definition.
+
+### Linkerd
+
+<Note>
+This example is a Tyk community contribution. It uses the router configuration of Linkerd 1.x. Linkerd 2.x doesn't use this configuration.
+</Note>
+
+In this setup, Tyk Gateway sends every request to the Linkerd HTTP router. Linkerd selects the service for each request from a request header.
+
+**Configure Linkerd**
+
+By default, Linkerd selects the service from the `Host` header. Tyk Gateway sets the `Host` header to the upstream host, so Linkerd must use a different header. Add this configuration to the `linkerd.yaml` file in the `config/` directory of Linkerd:
+
+```yaml
+routers:
+- protocol: http
+  identifier:
+    kind: io.l5d.header.token
+    header: Custom-Header
+```
+
+**Configure the API**
+
+Set the upstream URL to the address of the Linkerd HTTP router. Then add `Custom-Header` to every request, with the Linkerd `app-id` of the service as its value:
+
+```yaml
+x-tyk-api-gateway:
+  upstream:
+    url: "http://linkerd.example.com:4140"
+  middleware:
+    global:
+      transformRequestHeaders:
+        enabled: true
+        add:
+          - name: Custom-Header
+            value: my-service-app-id
+```
+
+In Tyk Dashboard, set the upstream URL in the **Upstream** section of the API designer. Then add the header with an [API-level request header transform](/5.16/api-management/traffic-transformation/request-headers#api-level-transform).
+
+For more information, see the [Linkerd 1.x header token identifier](https://linkerd.io/config/0.9.1/linkerd/index.html#header-token-identifier) documentation and the [original community contribution](https://community.tyk.io/t/using-tyk-gateway-with-linkerd/1568).
