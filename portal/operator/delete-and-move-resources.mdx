@@ -1,0 +1,179 @@
+---
+title: "Delete and Move Portal Resources"
+description: "What happens in Tyk Developer Portal when you delete a Tyk Operator resource, how deletion policies protect Policies, and how to move resources to another cluster."
+keywords: "Tyk Operator, Developer Portal, delete, finalizer, deletionPolicy, force-delete, migrate, GitOps"
+sidebarTitle: "Delete and Move Resources"
+type: how-to
+---
+
+## Introduction
+
+When you delete a Portal resource, Tyk Operator deletes the matching object in the Portal. A finalizer holds the resource in the `Terminating` state until the Portal confirms the delete.
+
+Some deletes remove more than the object itself. A delete in the Portal can revoke working API access. Read this page before you delete a resource in a production environment.
+
+<Note>
+Available from Tyk Operator 1.7.0 and Tyk Developer Portal 1.21.0.
+</Note>
+
+## What a Delete Removes
+
+| Resource | Also removed or changed in the Portal and Dashboard |
+| :--- | :--- |
+| `TykPortalProvider` | The Products, Plans, certificates and access requests of the Provider. The Dashboard Policies of its Products and Plans, and the keys that were issued under them. The OAuth credentials and the Identity Provider Registry records of the Provider. The Portal does not remove a Policy or certificate that another Provider also uses. |
+| `TykPortalProduct` | The Policy that the Portal created for the Product. |
+| `TykPortalPlan` | The Policy that the Portal created for the Plan. |
+| `TykPortalCatalogue` | Nothing else. Its Products, Plans, Portal Organisations and Teams stay. |
+| `TykPortalOAuthProvider` | The credentials, the Client Profiles, and the record in the Identity Provider Registry of the Dashboard. |
+| `TykPortalOrganisation` | The Teams of the Portal Organisation. The apps and credentials of its API Consumers, in the Portal and in the Dashboard. The API Consumers move to the Default Organisation and its Default Team. |
+| `TykPortalTeam` | The Team. |
+
+<Warning>
+Deleting a `TykPortalOAuthProvider` removes a record from the Identity Provider Registry of the Dashboard. The Portal does not check whether anything else uses the record. The delete can revoke access on APIs that the resource did not configure.
+</Warning>
+
+## Order of Deletion
+
+Tyk Operator makes `kubectl delete -f` for a folder, a GitOps prune and a namespace delete finish in any order. A resource waits for the resources that depend on it. While it waits, it shows `Ready=False` with the reason in the table:
+
+| Resource | Waits for | Reason |
+| :--- | :--- | :--- |
+| Provider | The Products and Plans that name it in `providerRef`. The Portal deletes a Provider together with its Products and Plans, and Tyk Operator never deletes them for you. | `DeleteBlocked` |
+| Portal Organisation | The Teams that name it in `organisationRef`. | `DeleteBlocked` |
+| Product, Plan, Portal Organisation or Team | A Catalogue that names it. It continues within about 30 seconds after the Catalogue stops naming the resource, or after the Catalogue is gone. | `InUse` |
+| OAuth 2.0 Provider | A Product that holds one of its Client Profiles. See [Dynamic Client Registration](/portal/operator/dynamic-client-registration#removing-a-client-profile). | `ClientTypeInUse` |
+
+Use `providerRef` in Products so that a Provider waits for its Products. A Product with `providerID` does not protect the Provider.
+
+## Delete a Provider
+
+The Portal deletes the Dashboard Policies of a Provider together with the Provider. A Provider owns every Policy that carries one of its Policy tags. This includes the Policies of `SecurityPolicy` resources whose `tags` overlap `policiesTags`.
+
+### Matching SecurityPolicy Resources
+
+A `SecurityPolicy` matches a Provider when both of these conditions are true:
+
+- Its tags overlap the `policiesTags` of the Provider.
+- It writes to the same Dashboard Organisation as the `orgID` of the Provider.
+
+Do not share Policy tags between a Provider and `SecurityPolicy` resources in other namespaces. A shared tag lets the owner of one namespace delete Policies in another namespace.
+
+### Deletion Policy
+
+The `deletionPolicy.securityPolicies` field decides what happens to the matching resources:
+
+```yaml
+spec:
+  deletionPolicy:
+    securityPolicies: Restore
+```
+
+| Policy | What happens |
+| :--- | :--- |
+| `Reject` | The delete waits while a matching `SecurityPolicy` exists that is not already being deleted. The Provider stays `Terminating` with `Ready=False` and the reason `DeleteBlocked`, and the message names the resources. Nothing is deleted in the Portal. `Reject` is the default. |
+| `Restore` | The Portal deletes the Provider. Tyk Operator then reconciles every matching `SecurityPolicy` in any namespace, and their Dashboard Policies return within seconds with the same IDs. Keys that the Portal issued stay revoked. |
+| `Cascade` | Tyk Operator deletes the matching `SecurityPolicy` resources in the namespace of the Provider, waits until they are gone, and then deletes the Provider. Matching resources in other namespaces get the `Restore` treatment and the label `tyk.tyk.io/portal-provider-removed: <namespace>.<name>`. |
+
+The field on the Provider wins over the Tyk Operator setting `portal.providerDeletionPolicy`. If neither is set, the policy is `Reject`. The status field `status.deletionPolicy.securityPolicies` shows the policy in use and where it came from.
+
+If Tyk Operator cannot read the Dashboard Organisation of a matching `SecurityPolicy`, for example because its `OperatorContext` is missing, it does not guess. `Reject` and `Cascade` wait and name the resource. `Restore` goes on.
+
+When a namespace is deleted, only matching `SecurityPolicy` resources in that namespace block a `Reject` delete.
+
+### After a Cascade
+
+To find the resources that `Cascade` left in other namespaces:
+
+```bash
+kubectl get securitypolicies -A -l tyk.tyk.io/portal-provider-removed
+```
+
+Tyk Operator never removes the label. Remove it after you check the resource. If `<namespace>.<name>` is not a valid label value, the label holds `sha256-` and 40 hexadecimal characters. An annotation with the same key then holds the full name.
+
+### If the Portal Cannot Remove Everything
+
+If the Portal cannot remove some Dashboard objects, it answers with an error and keeps the Provider. The resource shows `Ready=False` with the reason `DeleteFailed`, the objects that the Portal named, and a warning event. Tyk Operator retries with a delay between attempts. It never gives up on a timer, because the Provider stores the Dashboard API key.
+
+Fix the cause, for example an unreachable Dashboard, and the delete finishes. As a last resort, annotate the resource:
+
+```bash
+kubectl annotate tykportalprovider main tyk.tyk.io/force-delete=true
+```
+
+Tyk Operator then deletes with `force=true`. The Portal deletes its own records. It writes the Dashboard objects that it cannot remove to its log. Nothing removes them later, and a leftover key can still work. Check the objects that the `DeleteFailed` message names before you use this annotation.
+
+Tyk Operator acts on the annotation only while it deletes the resource. It acts on it only when its value is `true`, after the Portal has refused the delete with a `502` error and the resource shows `DeleteFailed`.
+
+## Delete a Portal Organisation
+
+By default, deleting a `TykPortalOrganisation` deletes the Portal Organisation. The Portal also deletes its Teams, revokes the apps and credentials of its API Consumers, and moves the API Consumers to the Default Organisation.
+
+Tyk Operator never deletes the Default Organisation of the Portal. A resource that points to it stays `Terminating` with `Synced=False` and the reason `DefaultOrganisation`. Set `deletionPolicy.portal: Orphan` to release it.
+
+If the Portal reports that a delete failed, the resource shows `Ready=False` with the reason `DeleteFailed` and the Portal error. Tyk Operator retries with a delay between attempts, and it does not remove the finalizer on a timer. A failed delete can leave some API Consumer credentials live.
+
+To delete the resource and keep the Portal Organisation, set `deletionPolicy.portal: Orphan`. Tyk Operator then removes the finalizer without a call to the Portal, and emits the event `OrphanedPortalOrganisation` with the custom ID (`CID`) of the Portal Organisation.
+
+Do not leave `Orphan` set. While it is set, a delete leaves the Portal Organisation, its Teams, its API Consumers and their live keys in place. Only the event records it.
+
+A `TykPortalTeam` has its own `deletionPolicy.portal`, and its default is `Delete`. The Portal Organisation waits for its Teams to finish deleting. To keep the Teams in the Portal, set `deletionPolicy.portal: Orphan` on every `TykPortalTeam` as well. A Team without it is deleted in the Portal.
+
+## If a Delete Does Not Finish
+
+| Resource | What Tyk Operator does when the Portal cannot finish the delete |
+| :--- | :--- |
+| `TykPortalProvider` | Retries without end. See [If the Portal Cannot Remove Everything](#if-the-portal-cannot-remove-everything). |
+| `TykPortalProduct` | Retries until 10 minutes after the delete request, including any time that it waits with `InUse`. It then emits the event `OrphanedPortalProduct`, removes the finalizer and leaves the Product in the Portal. |
+| `TykPortalPlan` | Retries without end. After 5 minutes it shows `Ready=False` with the reason `DeleteBlocked`, the custom ID and the Policy ID, and then tries every 5 minutes. |
+| `TykPortalCatalogue` | Retries. After 5 minutes it shows `Ready=False` with the reason `DeleteBlocked`, and then tries every 5 minutes. |
+| `TykPortalOAuthProvider` | Retries without end, because the Portal record holds the registration access token. The interval is 30 seconds with the reason `DeleteFailed`, and 5 minutes with the reason `ClientTypeInUse`. |
+| `TykPortalOrganisation` | Retries without end. `deletionPolicy.portal: Orphan` releases it. |
+| `TykPortalTeam` | Retries without end. `deletionPolicy.portal: Orphan` releases it, with the event `OrphanedPortalTeam`. |
+
+A Product, Plan, Catalogue or OAuth 2.0 Provider does not retry when its `OperatorContext` is not permitted. A Product, Plan or Catalogue does not retry either when its Portal address changed and the new address does not hold the same object. Tyk Operator then emits the event `OrphanedPortal` followed by the kind, and removes the finalizer at once.
+
+To give up on a resource, remove its finalizer. The Portal object stays in the Portal with nothing in Kubernetes that points to it:
+
+```bash
+kubectl patch tykportalproduct payments --type=merge -p '{"metadata":{"finalizers":null}}'
+```
+
+Delete the Portal object in the Portal afterwards. For a Product or Plan, the Portal also deletes its Policy.
+
+### After You Uninstall Tyk Operator
+
+Nothing removes the finalizers when Tyk Operator is gone, so a delete hangs. Uninstalling the chart also removes the webhook configuration. Remove the finalizers yourself. The Portal objects stay in the Portal:
+
+```bash
+kubectl get tykportalproviders,tykportalproducts,tykportalplans,tykportalcatalogues,tykportaloauthproviders,tykportalorganisations,tykportalteams -A \
+  -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.kind}{"/"}{.metadata.name}{"\n"}{end}' |
+while read -r ns obj; do
+  kubectl patch -n "$ns" "$obj" --type=merge -p '{"metadata":{"finalizers":null}}'
+done
+```
+
+## Move Resources to Another Cluster
+
+Tyk Operator finds each Portal object by its custom ID (`CID`). The custom ID comes from the `namespace/name` of the resource, so a new cluster finds and takes over the same objects. To move without deleting Portal objects:
+
+1. Remove the finalizers from the old resources, or uninstall the old Tyk Operator. Otherwise the old Tyk Operator deletes the Portal objects when you delete the resources.
+2. Delete the old resources.
+3. Apply the resources in the new cluster. Each resource takes over its Portal object.
+
+Suppose the old Tyk Operator is stopped but its chart is still installed. The API server then refuses to update a `TykPortalProvider`, so you cannot remove its finalizer. Uninstall the chart or turn the webhooks off first.
+
+As an alternative for Portal Organisations, set `deletionPolicy.portal: Orphan` on every `TykPortalOrganisation` and `TykPortalTeam` in the source, and let the old Tyk Operator apply it. A delete then leaves the Portal Organisations in place. Remove `deletionPolicy.portal` from the source before you apply the resources in the new cluster.
+
+Apply the resources from their source, for example Git. If you copy objects with `kubectl get -o yaml` or restore them from a backup, first remove `uid`, `resourceVersion`, `status`, the finalizers and the annotations of Tyk Operator.
+
+Run one Tyk Operator for each Portal. Two Tyk Operators that manage one Portal overwrite each other.
+
+## If the Portal Address Changes
+
+A Product, Plan or Catalogue remembers the Portal address that it was created on. If the `OperatorContext` names a different address, a Product or Catalogue shows `Ready=False` with the reason `PortalChanged`, and Tyk Operator creates nothing. A Plan shows `PortalChanged` when the new address already holds a different Plan at its custom ID. If it holds none, Tyk Operator creates the Plan there. To recover, point the `OperatorContext` back to the old address.
+
+If the two addresses reach the same Portal, for example through a Service alias or an ingress, a Product or Plan recovers. Tyk Operator accepts the new address when the Portal returns the same recorded ID. This is `status.id` for a Product, and `status.policyID` for a Plan.
+
+For a Catalogue, set the annotation `tyk.tyk.io/accept-portal-address` to a new value, such as the current date. Tyk Operator acts once on each value. It never sets or removes the annotation.
+
+If you delete a resource while it shows `PortalChanged`, the Portal object stays on the earlier Portal, and Tyk Operator emits an `OrphanedPortal…` warning event.
