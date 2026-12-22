@@ -20,7 +20,7 @@ Tyk generates four types of logs:
 
 ## Configuring Application and Access Logs
 
-Tyk Gateway, Tyk Pump, Tyk Dashboard, Tyk MDCB, and Tyk Developer Portal each write an **Application Log** to `stderr`, handled in a typical installation by the service manager running the process.
+Tyk Gateway, Tyk Pump, Tyk Dashboard, Tyk MDCB, and Tyk Developer Portal each write an **Application Log** to `stderr` by default. In a typical installation, the service manager that runs the process handles this output.
 
 Tyk Gateway's **Access Log** uses the same underlying logger, so every setting that applies to Tyk Gateway's Application Log also affects the Access Log.
 
@@ -49,7 +49,7 @@ All components default to `info` verbosity and `text` format. Tyk Developer Port
 
 | Tyk component | Log level env var | Log format env var | Supported formats |
 | :--- | :--- | :--- | :--- |
-| [Tyk Gateway](/tyk-oss-gateway/configuration#log_level) | `TYK_GW_LOGLEVEL` | `TYK_GW_LOGFORMAT` | `text`, `json`, `legacy` |
+| [Tyk Gateway](/tyk-oss-gateway/configuration#log_level) | `TYK_GW_LOGLEVEL` | `TYK_GW_LOGFORMAT` | `text`, `json`, `legacy`, [log sinks](/api-management/logs#log-output) |
 | [Tyk Pump](/tyk-pump/tyk-pump-configuration/tyk-pump-environment-variables#log_level) | `TYK_PMP_LOGLEVEL` | `TYK_PMP_LOGFORMAT` | `text`, `json`, `legacy` |
 | [Tyk Dashboard](/tyk-dashboard/configuration) | `TYK_DB_LOGLEVEL` (from `v5.14.0`) | `TYK_DB_LOGFORMAT` | `text`, `json` |
 | [Tyk MDCB](/tyk-multi-data-centre/mdcb-configuration-options#log_level) | `TYK_MDCB_LOGLEVEL` | N/A | Legacy text only |
@@ -129,7 +129,84 @@ If your log pipeline relies on the previous timestamp format (`Dec 12 13:50:45`)
 
 By default, application and access log output is written to `stderr`.
 
-Tyk Gateway and Dashboard can also forward logs to a third-party aggregator, in addition to `stderr`:
+From Tyk Gateway 5.17.0, you can send Tyk Gateway's Application and Access Logs to configurable outputs, which we call log sinks. Each sink accepts a range of log severity levels and writes them to one output in its own format.
+
+To do this, set `log_format` to an array of log sinks. Each log sink has this form:
+
+```json
+{
+  "level": "debug",
+  "high_level": "info",
+  "format": "json",
+  "format_options": { "timestamp_format": "2006-01-02 15:04:05" },
+  "output": "stdout"
+}
+```
+
+| Field | Description | Default |
+| :--- | :--- | :--- |
+| `level` | The lowest severity that the sink accepts. From lowest to highest, the severities are `debug`, `info`, `warn`, `error`, `fatal` and `panic`. | `info` |
+| `high_level` | The highest severity that the sink accepts. It uses the same values as `level`. | `panic` |
+| `format` | The format of each entry: `text`, `json` or `legacy`. This field is required. | None |
+| `format_options` | A JSON object with settings that change how the formatter writes each entry. The available keys depend on `format`. See [Log Sink Format Options](#log-sink-format-options). | None |
+| `output` | The destination of the sink: `stdout` or `stderr`. This field is required. | None |
+
+This example configuration in `tyk.conf` uses three log sinks:
+
+```json
+{
+  "log_level": "debug",
+  "log_format": [
+    { "level": "debug", "high_level": "info", "format": "json", "output": "stdout" },
+    { "level": "warn", "high_level": "warn", "format": "json", "output": "stderr" },
+    {
+      "level": "error",
+      "format": "json",
+      "format_options": {
+        "timestamp_format": "2006-01-02 15:04:05",
+        "disable_timestamp": false,
+        "data_key": "fields",
+        "field_map": { "time": "timestamp", "level": "severity" }
+      },
+      "output": "stderr"
+    }
+  ]
+}
+```
+
+- `log_level` controls which entries Tyk Gateway generates, and a sink receives only entries at or above `log_level`. Here `log_level` is `debug`, so Tyk Gateway generates entries at all severity levels.
+- The first sink writes `debug` and `info` entries to `stdout` in `json` format.
+- The second sink writes only `warn` entries to `stderr` in `json` format.
+- The third sink does not set `high_level`, so it accepts `error` and all higher levels. It writes these entries to `stderr` in `json` format, and uses all the [format options](#log-sink-format-options) of the `json` format. An entry from the third sink looks like this:
+
+  ```json
+  {"fields":{"prefix":"main"},"message":"Failed to connect to Redis","severity":"error","timestamp":"2026-01-02 03:04:05"}
+  ```
+
+<Note>
+If no sink accepts a severity that Tyk Gateway generates, Tyk Gateway logs a warning at startup and discards the entries at that severity. For example, this occurs if `log_level` is `debug` but the lowest `level` of all sinks is `info`.
+</Note>
+
+#### Log Sink Format Options
+
+The keys that you can set in `format_options` depend on the `format` of the sink. Each cell shows the default value for that format.
+
+| Key | Description | `text` | `legacy` | `json` |
+| :--- | :--- | :--- | :--- | :--- |
+| `timestamp_format` | The format of the timestamp, as a [Go time layout](https://pkg.go.dev/time#pkg-constants). | RFC3339 | `Jan 02 15:04:05` | RFC3339 |
+| `disable_timestamp` | Removes the timestamp from each entry. | `false` | `false` | `false` |
+| `field_map` | Renames the `time`, `level` and `msg` keys. Tyk Gateway ignores other keys. Your entries are merged with the default renames, and your entry wins if both rename the same key. | `{"msg": "message"}` | `{}` | `{"msg": "message"}` |
+| `data_key` | Moves all fields except the timestamp, level and message into one nested object with this key, for example `{"fields": {"api_id": "my-api", "path": "/users"}}`. | ❌ | ❌ | None |
+| `force_quote` | Puts quotes around all values. | `false` | `false` | ❌ |
+| `disable_quote` | Removes quotes from all values. If you also set `force_quote` to `true`, Tyk Gateway quotes all values. | `false` | `false` | ❌ |
+| `quote_empty_fields` | Puts quotes around empty values, for example `key=""`. | `false` | `false` | ❌ |
+| `disable_sorting` | Writes the fields of each entry in no specific order. By default, the fields are in alphabetical order. | `false` | `false` | ❌ |
+
+The `text` and `legacy` formats also accept keys that change the output only when it goes to a terminal, such as `force_colors`.
+
+#### Forward Logs to Third-Party Aggregators
+
+Tyk Gateway and Dashboard can additionally forward logs to a third-party aggregator:
 
 | Data Sink | Gateway | Dashboard |
 | :--- | :---: | :---: |
