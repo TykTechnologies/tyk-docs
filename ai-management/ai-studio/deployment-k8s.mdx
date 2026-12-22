@@ -1,0 +1,367 @@
+---
+title: "Install Tyk AI Studio on Kubernetes"
+description: "Installation guide for the Tyk AI Studio on Kubernetes"
+keywords: "AI Studio, AI Management, Installation, Kubernetes, Helm"
+sidebarTitle: "Kubernetes"
+---
+
+## Availability
+
+| Edition   | Deployment Type |
+| :------------- | :---------------------- |
+| [Enterprise](/ai-management/ai-studio/overview#enterprise-edition) | Self-Managed |
+
+<Note>
+This guide covers the Enterprise Edition of Tyk AI Studio. For the Community Edition, refer to the [Tyk AI Studio GitHub repository](https://github.com/TykTechnologies/ai-studio/blob/main/docs/site/docs/deployment-helm-k8s.md). The Community Edition uses different Docker images (`tykio/tyk-ai-studio` and `tykio/tyk-microgateway`) and does not require a license key.
+</Note>
+
+Use Helm to deploy Tyk AI Studio (control plane), an Edge Gateway (data plane), and PostgreSQL on Kubernetes. The Edge Gateway gets its configuration from AI Studio over gRPC and processes AI requests.
+
+<Note>
+The Helm chart uses the older name `microgateway` for the Edge Gateway component. Examples are the `microgateway:` values block and the `tykio/tyk-microgateway-ent` image. This guide uses "Edge Gateway" in prose for the same component.
+</Note>
+
+## Prerequisites
+
+- Kubernetes 1.16+
+- Helm 3.0+
+- `kubectl` configured with access to your cluster
+- A Tyk AI license key, from support@tyk.io or your account manager
+- For production with TLS: cert-manager installed in your cluster
+
+<Note>
+Running on Podman, containerd, or another container runtime? See [Container Runtimes](/deployment-and-operations/container-runtimes).
+</Note>
+
+## Generate Secrets
+
+The Helm chart leaves three secrets empty. Generate a key for each before you install. Refer to [Tyk AI Studio](/deployment/default-secrets-reference#tyk-ai-studio) in the Default Secrets Configuration Reference.
+
+```bash expandable
+# Secret key for encryption (used for secrets management and SSO)
+openssl rand -hex 16
+# Example output (sample only, generate your own): xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# Encryption key for Edge Gateway communication (must be exactly 32 hex chars)
+openssl rand -hex 16
+# Example output (sample only, generate your own): yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+
+# gRPC auth token (for hub-spoke communication)
+openssl rand -hex 16
+# Example output (sample only, generate your own): zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
+```
+
+Save these values for the values file.
+
+---
+
+## Option 1: Testing / Quickstart
+
+Use this option for local development or test clusters. It uses NodePort services, internal PostgreSQL, and no ingress.
+
+### 1. Add the Helm Chart
+
+The Helm chart is in the [Tyk AI Studio GitHub repository](https://github.com/TykTechnologies/ai-studio).
+
+```bash
+git clone https://github.com/TykTechnologies/ai-studio.git
+cd ai-studio/helm
+helm dependency update .
+```
+
+### 2. Create `values-testing.yaml`
+
+Replace the placeholder secrets with your generated values. The values in each pair must match: `grpcAuthToken` and `edgeAuthToken`, `microgatewayEncryptionKey` and `encryptionKey`.
+
+```yaml Expandable expandable
+midsommar:
+  image:
+    repository: tykio/tyk-ai-studio-ent
+    tag: v2.3.1
+  service:
+    type: NodePort
+    ports:
+      - name: http
+        port: 8080
+        targetPort: 8080
+        nodePort: 32580
+      - name: gateway
+        port: 9090
+        targetPort: 9090
+        nodePort: 32590
+      - name: grpc
+        port: 50051
+        targetPort: 50051
+
+config:
+  allowRegistrations: "true"
+  siteUrl: "http://localhost:32580"                       # Update post-install if not localhost
+  fromEmail: "noreply@localhost"
+  devMode: "true"                                       # Required for login over plain HTTP
+  databaseType: "postgres"
+  tykAiSecretKey: "CHANGE-ME-first-secret"
+  tykAiLicense: "your-license-key"
+  ociCacheDir: "./data/cache/plugins"
+  ociRequireSignature: "false"                          # Development only: loads unsigned plugins (default "true")
+  gatewayMode: "control"
+  grpcPort: "50051"
+  grpcHost: "0.0.0.0"
+  grpcTlsInsecure: "true"
+  grpcAuthToken: "CHANGE-ME-third-secret"
+  microgatewayEncryptionKey: "CHANGE-ME-second-secret"
+  # proxyUrl auto-resolves to the Edge Gateway k8s service
+
+database:
+  internal: true
+  user: "tyk"
+  password: "your-db-password"
+  name: "tyk_ai_studio"
+
+postgres:
+  persistence:
+    enabled: true
+    size: 1Gi
+
+microgateway:
+  enabled: true
+  image:
+    repository: tykio/tyk-microgateway-ent
+    tag: v2.3.1
+  service:
+    type: NodePort
+    port: 8080
+    nodePort: 32591
+  config:
+    edgeNamespace: "default"
+  secrets:
+    edgeAuthToken: "CHANGE-ME-third-secret"             # Must match config.grpcAuthToken
+    encryptionKey: "CHANGE-ME-second-secret"             # Must match config.microgatewayEncryptionKey
+    tykAiLicense: "your-license-key"
+```
+
+### 3. Install
+
+```bash
+helm install midsommar . -f values-testing.yaml
+```
+
+### 4. Set External Gateway URL
+
+AI Studio routes to the internal service URL of the Edge Gateway. The AI Portal shows the external URL for tools and data sources. After install, patch the configuration with the node IP of your cluster:
+
+```bash
+# Get the node IP and set the gateway URL
+NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+GATEWAY_URL="http://${NODE_IP}:32591"
+
+# Patch the configmap with correct URLs and restart AI Studio
+STUDIO_URL="http://${NODE_IP}:32580"
+kubectl patch configmap midsommar-config -p \
+  "{\"data\":{\"SITE_URL\":\"${STUDIO_URL}\",\"TOOL_DISPLAY_URL\":\"${GATEWAY_URL}\",\"DATASOURCE_DISPLAY_URL\":\"${GATEWAY_URL}\"}}"
+kubectl rollout restart deployment midsommar
+```
+
+<Note>
+If you know the external IP or hostname of your cluster before you install, set `config.toolDisplayUrl` and `config.datasourceDisplayUrl` in your values file instead.
+</Note>
+
+### 5. Verify
+
+```bash
+# Check all pods are running
+kubectl get pods
+
+# Check AI Studio health (via NodePort)
+curl -s http://${NODE_IP}:32580/health
+
+# Check Edge Gateway health (via NodePort)
+curl -s http://${NODE_IP}:32591/health
+```
+
+<Note>
+If you cannot reach the node IP from your machine (for example, with kind or Docker Desktop on macOS), use `kubectl port-forward` instead:
+
+```bash
+kubectl port-forward svc/midsommar 8080:8080
+```
+
+Then open `http://localhost:8080`. In step 4, set `SITE_URL` to `http://localhost:8080`.
+</Note>
+
+### Access Points
+
+| Port | URL | Purpose |
+|------|-----|---------|
+| 32580 | `http://<node-ip>:32580` | AI Studio UI + REST API |
+| 32590 | `http://<node-ip>:32590` | Embedded AI Gateway |
+| 32591 | `http://<node-ip>:32591` | Edge Gateway |
+
+---
+
+## Option 2: Production with TLS
+
+Use this option for production deployments with Ingress, TLS through cert-manager, and an external database.
+
+### 1. Create `values-production.yaml`
+
+Replace all placeholder values with your configuration.
+
+```yaml Expandable expandable
+midsommar:
+  image:
+    repository: tykio/tyk-ai-studio-ent
+    tag: v2.3.1
+  ingress:
+    enabled: true
+    certificateEnabled: true
+    className: nginx
+    certManager:
+      issuer: letsencrypt-prod
+    hosts:
+      - host: studio.yourdomain.com
+        paths:
+          - path: /
+            pathType: Prefix
+            port: 8080
+    tls:
+      - secretName: studio-tls-secret
+        hosts:
+          - studio.yourdomain.com
+  service:
+    ports:
+      - name: http
+        port: 8080
+        targetPort: 8080
+      - name: gateway
+        port: 9090
+        targetPort: 9090
+      - name: grpc
+        port: 50051
+        targetPort: 50051
+
+config:
+  allowRegistrations: "true"
+  siteUrl: "https://studio.yourdomain.com"
+  fromEmail: "noreply@yourdomain.com"
+  devMode: "false"
+  databaseType: "postgres"
+  tykAiSecretKey: "CHANGE-ME-first-secret"
+  tykAiLicense: "your-license-key"
+  ociCacheDir: "./data/cache/plugins"
+  ociRequireSignature: "true"
+  gatewayMode: "control"
+  grpcPort: "50051"
+  grpcHost: "0.0.0.0"
+  grpcTlsInsecure: "true"                               # Set to "false" with TLS certs
+  grpcAuthToken: "CHANGE-ME-third-secret"
+  microgatewayEncryptionKey: "CHANGE-ME-second-secret"
+  # proxyUrl, toolDisplayUrl, datasourceDisplayUrl auto-resolve from Edge Gateway ingress config
+
+database:
+  internal: false
+  url: "postgres://user:password@your-db-host:5432/tyk_ai_studio?sslmode=require"
+
+microgateway:
+  enabled: true
+  image:
+    repository: tykio/tyk-microgateway-ent
+    tag: v2.3.1
+  ingress:
+    enabled: true
+    certificateEnabled: true
+    className: nginx
+    certManager:
+      issuer: letsencrypt-prod
+    hosts:
+      - host: gateway.yourdomain.com
+        paths:
+          - path: /
+            pathType: Prefix
+    tls:
+      - secretName: gateway-tls-secret
+        hosts:
+          - gateway.yourdomain.com
+  config:
+    edgeNamespace: "default"
+    allowInsecure: "false"
+    tlsEnabled: "false"                                  # gRPC client TLS to AI Studio
+  secrets:
+    edgeAuthToken: "CHANGE-ME-third-secret"
+    encryptionKey: "CHANGE-ME-second-secret"
+    tykAiLicense: "your-license-key"
+```
+
+### 2. Install
+
+Run these commands from the `ai-studio/helm` directory. To get the chart, follow [step 1 of Option 1](#1-add-the-helm-chart).
+
+```bash
+helm dependency update .
+helm install midsommar . -f values-production.yaml
+```
+
+### 3. Verify
+
+```bash
+kubectl get pods
+kubectl get ingress
+curl -s https://studio.yourdomain.com/health
+curl -s https://gateway.yourdomain.com/health
+```
+
+---
+
+## After Deployment
+
+### First User Registration
+
+After you start the services, create the first user:
+
+1. Open your configured `siteUrl` (for example, `https://studio.yourdomain.com`) in your browser.
+2. Select **Sign up**, then enter a name, an email address, and a password.
+3. Log in with the new account.
+
+<Note>
+The first user who registers becomes the administrator. You can use any email address. Other users must verify their email address before they can log in, so configure SMTP before you invite them. AI Studio ignores the deprecated `ADMIN_EMAIL` variable.
+</Note>
+
+### Add Your API Keys
+
+At first startup, AI Studio creates OpenAI and Anthropic LLM configurations with the placeholder secrets `OPENAI_KEY` and `ANTHROPIC_KEY`. To use them:
+
+1. Open AI Studio at your `siteUrl` and log in with your admin account.
+2. In the sidebar, go to **Settings > Secrets**.
+3. Click **OPENAI_KEY** and add your OpenAI API key.
+4. Click **ANTHROPIC_KEY** and add your Anthropic API key.
+
+### Push Configuration to the Edge Gateway
+
+1. In the sidebar, go to **Portal administration > Edge Gateways**.
+2. Make sure that your Edge Gateway shows as **Connected**. Its Edge ID is the pod name, for example `midsommar-microgateway-64b5f9879d-mf5p2`.
+3. Click **Push Configuration**.
+
+When the sync status shows **Synced**, the Edge Gateway is ready to proxy LLM requests. To add more LLMs, users, and Apps, refer to [Initial Configuration](/ai-management/ai-studio/configuration).
+
+---
+
+## Shared Secrets Reference
+
+These values must match between the AI Studio and Edge Gateway configuration:
+
+| AI Studio Config | Edge Gateway Config | Purpose |
+|---|---|---|
+| `config.grpcAuthToken` | `microgateway.secrets.edgeAuthToken` | Authenticates the gRPC connection |
+| `config.microgatewayEncryptionKey` | `microgateway.secrets.encryptionKey` | Encrypts synced configuration data |
+| `config.tykAiLicense` | `microgateway.secrets.tykAiLicense` | Enterprise license |
+
+## Port Reference
+
+| Port | Component | Purpose |
+|------|-----------|---------|
+| 8080 | AI Studio | Admin UI + REST API |
+| 9090 | AI Studio | Embedded AI Gateway |
+| 50051 | AI Studio | gRPC control server (internal) |
+| 8080 | Edge Gateway | Edge AI Gateway |
+| 5432 | PostgreSQL | Database |
+
+---
