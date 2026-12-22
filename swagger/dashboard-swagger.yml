@@ -5567,6 +5567,7 @@ paths:
               example:
                 cert_id: "5e9d9544a1dcd60001d0ed208edce514c2d0a866063550c64d6c90be99d01561ac5aa7e82b8610b7e273d37d"
                 pages: 1
+                inaccessible_apis: 0
                 apis:
                   - api_id: "663a4ed9b6be920001b191ae"
                     name: "First API"
@@ -5859,9 +5860,15 @@ paths:
       - Certificates
   /api/certs/dependencies/{certId}:
     delete:
-      description: This endpoint will remove the certificates from any APIs that contains
-        it as an upstream certificates or as a client certificate. It will also remove
-        any key that uses this certificate.
+      description: Deletes any key that uses the certificate, then removes the certificate
+        from every API or proxy definition and Template that references it, whether or not that use is enabled or
+        the API is active. It is removed from client mTLS, custom domain, upstream
+        mTLS, request signing and pinned public keys. A domain's only pinned key is
+        replaced by `no-certificate-assigned` instead of being left empty, so the
+        pin keeps failing.
+        If some APIs or
+        templates cannot be cleaned, the others still are and the response is a 500
+        naming them; calling the endpoint again retries them.
       operationId: deleteCertificateDependencies
       parameters:
       - description: ID of the certificate you want to delete dependencies for.
@@ -5882,6 +5889,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
           description: Dependencies deleted.
+        "400":
+          content:
+            application/json:
+              example:
+                Message: Attempted access to non-owned certificate
+                Meta: null
+                Status: Error
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+          description: The certificate does not belong to your Organisation.
         "401":
           content:
             application/json:
@@ -5902,6 +5919,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
           description: Forbidden
+        "500":
+          content:
+            application/json:
+              example:
+                Message: Failed to retrieve APIs
+                Meta: null
+                Status: Error
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+          description: The APIs could not be read, so none were changed, though keys
+            using the certificate may already be deleted and templates cleaned; any
+            templates that could not be cleaned are named after the message. Or some
+            APIs or templates could not be cleaned; the message names up to ten of each
+            and counts the rest, and the others were cleaned.
       summary: Delete Certificate dependencies.
       tags:
       - Certificates
@@ -7818,7 +7849,9 @@ paths:
                 Status: Error
               schema:
                 $ref: '#/components/schemas/ApiResponse'
-          description: Returned when the policy body fails validation.
+          description: Returned when the policy body fails validation, for example
+            when the policy name is missing or empty, or already used by another
+            policy.
         "401":
           content:
             application/json:
@@ -8108,7 +8141,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
           description: Returned when you send an invalid ID or when the policy body
-            fails validation.
+            fails validation, for example when the policy name is missing or
+            empty, or already used by another policy.
         "401":
           content:
             application/json:
@@ -11497,12 +11531,17 @@ components:
             $ref: '#/components/schemas/APIUsageSummary'
         pages:
           type: integer
+        inaccessible_apis:
+          type: integer
+          description: Number of APIs that reference the certificate but that API ownership hides from the user. These APIs are not listed in `apis`. Always 0 for an admin user or with API ownership disabled. Not affected by paging.
     CertUsageType:
       type: string
       enum:
         - client
         - upstream
         - server
+        - pinned
+        - request_signing
     TykApiType:
       type: string
       enum:
@@ -13896,6 +13935,8 @@ components:
           type: number
         throttle_retry_limit:
           type: integer
+      required:
+      - name
       type: object
     PolicyList:
       items:
@@ -14367,10 +14408,10 @@ components:
           type: string
         variables:
           additionalProperties:
-            $ref: '#/components/schemas/ServerVariable'
+            $ref: '#/components/schemas/Openapi3ServerVariable'
           type: object
       type: object
-    ServerVariable:
+    Openapi3ServerVariable:
       properties:
         default:
           type: string
