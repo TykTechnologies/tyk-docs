@@ -1,0 +1,113 @@
+---
+title: "Manage Tyk Developer Portal With Tyk Operator"
+description: "Manage Products, Plans, Catalogues, Providers, OAuth 2.0 Providers, Portal Organisations and Teams in Tyk Developer Portal as Kubernetes resources with Tyk Operator."
+keywords: "Tyk Operator, Developer Portal, GitOps, Kubernetes, CRD, Products, Plans, Catalogues"
+sidebarTitle: "Overview"
+type: concept
+canonical: "https://tyk.io/docs/portal/operator/overview"
+---
+
+## Introduction
+
+Tyk Operator can manage Tyk Developer Portal as code. You describe the Portal in Kubernetes manifests and keep them in Git. Tyk Operator makes the Live Portal match the manifests.
+
+You can use the same workflow that you use for APIs and Policies. A GitOps tool such as Argo CD or Flux applies the manifests. Tyk Operator then creates, updates and deletes the matching objects in the Portal.
+
+<Note>
+Available from Tyk Operator 1.7.0 and Tyk Developer Portal 1.21.0.
+</Note>
+
+## What You Can Manage
+
+Each Portal object has a matching Kubernetes resource.
+
+| Resource | Portal object | What it does |
+| :--- | :--- | :--- |
+| `TykPortalProvider` | [Provider](/portal/api-provider) | Connects the Portal to a Tyk Dashboard. The Portal imports the Dashboard Policies that carry the Provider's Policy tags. |
+| `TykPortalProduct` | [Product](/portal/api-products) | Declares a Product, with its APIs, description, Blog tags, images and Dynamic Client Registration (DCR) settings. |
+| `TykPortalPlan` | [Plan](/portal/api-plans) | Declares an access Plan with its rate limit, quota and key lifetime. |
+| `TykPortalCatalogue` | [Catalogue](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/managing-access/manage-catalogues) | Publishes Products and Plans to everyone, or to a chosen audience. |
+| `TykPortalOAuthProvider` | [OAuth 2.0 Provider](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/api-access/dynamic-client-registration) | Connects an external Identity Provider for DCR, with its Client Profiles. |
+| `TykPortalOrganisation` | [Portal Organisation](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/managing-access/manage-api-consumer-organisations#managing-organisations) | Declares an audience of API Consumers, such as a partner company or a department. A Private Catalogue shows its Products and Plans to the Portal Organisations in its audience. |
+| `TykPortalTeam` | [Team](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/managing-access/manage-api-consumer-organisations#working-with-teams) | Declares a smaller audience inside a Portal Organisation, such as one project. A Private Catalogue can show its Products and Plans to a Team only. |
+
+### Dashboard Organisations and Portal Organisations
+
+Two products use the word Organisation. These pages use two full terms:
+
+- A **Dashboard Organisation** is a tenant of Tyk Dashboard. It has its own APIs, keys and users. You identify it with its ID. For example, `TYK_ORG` and the `orgID` field of a `TykPortalProvider` hold this ID.
+- A **Portal Organisation** is an audience of API Consumers in Tyk Developer Portal. You manage it with a `TykPortalOrganisation` resource.
+
+The two are different objects. A Portal Organisation does not create or change a Dashboard Organisation.
+
+## What Stays Self-Service
+
+Tyk Operator treats the resources that you keep in Git as the source of truth for the objects it manages.
+
+Some Portal objects do not exist until people use the Portal. API Consumers register, create apps, request access and upload certificates, and the Portal issues credentials. Git holds no resource for these objects, so Tyk Operator does not manage them. They stay self-service in the Portal:
+
+- API Consumer accounts and API Owner accounts.
+- Developer Apps and the credentials that the Portal issues.
+- Access requests.
+- Certificates that API Consumers upload.
+
+Tyk Operator also does not manage Product documentation, pages, blog posts and themes at this time.
+
+## How Tyk Operator Manages the Portal
+
+### Requirements
+
+- Tyk Developer Portal 1.21.0 or later.
+- The Portal setting [TYK_PORTAL_ENABLEIDPREGISTRY](/product-stack/tyk-enterprise-developer-portal/deploy/configuration#portal_enableidpregistry) set to `true`. Tyk Operator manages Portal objects only when the Identity Provider Registry is on.
+- Tyk Dashboard and Tyk Gateway 5.17.0 or later.
+- Tyk Operator 1.7.0 or later, connected to Tyk Dashboard (`TYK_MODE` set to `pro`). See [Install Tyk Operator](/tyk-stack/tyk-operator/installing-tyk-operator).
+- A Policy tag for each Provider. The tag must be unique, and you cannot change it after you create the Provider. See [Policy Tags](/portal/operator/products-plans-and-catalogues#policy-tags).
+
+If the registry is off, Tyk Operator sends nothing to the Portal. Each resource shows the status reason `IdPRegistryDisabled`.
+
+### The Resources Are the Source of Truth
+
+Change a managed object in its resource. Do not change it in the Portal.
+
+Tyk Operator checks every object against its resource every 15 minutes. At each check, it recreates an object that someone deleted in the Portal. For most fields, it also sets a changed value back to the value in the resource.
+
+Four things are different. Tyk Operator does not compare them with the Portal at each check. A change that you make to them in the Portal stands until Tyk Operator next writes the object. This happens when its resource changes, or when a resource that it refers to is recreated.
+
+- A Catalogue.
+- The display name, description, JWT scope, automatic approval, access request quota and Products of a Plan.
+- The logo and preview image of a Product.
+- The Dashboard API key of a Provider. This stands until you change the Secret.
+
+[Changes Made Outside Kubernetes](/portal/operator/products-plans-and-catalogues#changes-made-outside-kubernetes) lists the fields that Tyk Operator corrects. To change the check interval, see [Connect Tyk Operator to the Portal](/portal/operator/how-to-connect-operator-to-portal#tyk-operator-portal-settings).
+
+### How Tyk Operator Finds an Object
+
+Tyk Operator gives each Portal object a custom ID. The ID is `namespace/name` of the resource, encoded with base64url. Tyk Operator uses this ID for every call to the Portal.
+
+- If an object already exists at that ID, Tyk Operator takes it over and writes the spec to it. This holds whoever created the object. A Product that differs in documentation-only mode or Provider is not taken over. It shows `Ready=False` with the reason `PortalProductMismatch`.
+- If you lose a resource status, Tyk Operator finds the same object again by its ID.
+- If someone deletes the object in the Portal, Tyk Operator creates it again with the same ID.
+- The Portal limits custom IDs to 255 characters. Base64 encoding makes the ID about a third longer than `namespace/name`, so `namespace/name` can have at most 191 characters.
+
+Run one Tyk Operator for each Portal. Two Tyk Operators that manage one Portal overwrite each other, and nothing detects this.
+
+### The Portal Owns Its Policies
+
+For each Product that grants access to APIs or MCP proxies, and for each Plan, the Portal creates a Policy in Tyk Dashboard. The Portal owns and manages these Policies. To change one, change the Product or Plan resource.
+
+<Warning>
+- **Do not** manage the Policy with a Tyk Operator `SecurityPolicy` resource.
+- **Do not** edit the Policy in Tyk Dashboard.
+- **Do not** change the tags of the Policy. The Portal then deletes the Product or Plan and keeps the Policy. Tyk Operator cannot recreate it, because the Dashboard refuses a second Policy with the same name.
+</Warning>
+
+### Resources Refer to Each Other
+
+Resources refer to each other by name, in the same namespace:
+
+- A Product refers to a Provider, to the API resources it exposes, and to the Client Profiles of an OAuth 2.0 Provider.
+- A Plan refers to a Provider and to Products.
+- A Catalogue refers to Products, Plans, Portal Organisations and Teams.
+- A Team refers to a Portal Organisation.
+
+Tyk Operator waits until every reference exists in the Portal before it writes a resource. You can apply the manifests in any order, and a GitOps tool can apply them together.

@@ -108,7 +108,7 @@ If the pattern for an advanced trigger rule contains capturing groups, those cap
 **Key-value storage** - using the [appropriate KV reference notation](/nightly/tyk-configuration-reference/kv-store#how-it-works).
 
 <Note>
-Consul and Vault KV references must appear at the end of the rewrite target. Tyk's token-matching pattern treats `/` as a valid key character, so a reference placed mid-path - for example `upstream/$secret_consul.myKey/suffix` - will match `$secret_consul.myKey/suffix` as the token and attempt to look up the key `myKey/suffix` rather than `myKey`. This limitation does not apply to environment variables or Gateway `secrets`.
+If you use the [legacy notation](/nightly/tyk-configuration-reference/kv-store-legacy) for secret references, place `$secret_consul.`, `$secret_vault.` and `$secret_file.` references at the end of the rewrite target. Tyk's token-matching pattern treats `/` as a valid key character. A reference placed mid-path, for example `upstream/$secret_consul.myKey/suffix`, matches `$secret_consul.myKey/suffix` as the token and looks up the key `myKey/suffix` instead of `myKey`. This limitation does not apply to `$secret_env.` and `$secret_conf.` references, or to `$kv{<store>:<path>}` tokens, which can appear anywhere in the target.
 </Note>
 
 The target can be a path on the same upstream, a fully qualified URL, or a `tyk://` internal address. Use a `tyk://` address to route the request to another API on the same Tyk Gateway instance. See [Internal Routing](/nightly/advanced-configuration/transform-traffic/looping).
@@ -119,6 +119,72 @@ The target can be a path on the same upstream, a fully qualified URL, or a `tyk:
 | `https://backend.example.com/Client` | `https://backend.example.com/MobileClient` | `https://backend.example.com/MobileClient` |
 
 If the upstream URL has a query string, Tyk adds it to the request in both cases.
+
+### Encoding of Dynamic Values
+
+From Tyk 5.17.0, Tyk Gateway URL-encodes `$tyk_context` and `$tyk_meta` values when it inserts them into the rewrite target. Characters such as `?`, `=`, `/` and `:` in a value reach the upstream service as encoded text (`%3F`, `%3D`, `%2F` and `%3A`) instead of as URL syntax. As a result, a `$tyk_context` value, such as a header or query parameter, cannot start a query string, add a path segment or change the upstream host.
+
+| Source | Encoding |
+| :--- | :--- |
+| `$tyk_context` values, including trigger values, headers, cookies, query and form data and JWT claims | Always encoded |
+| `$tyk_meta` values | Encoded, unless the value is an absolute `http` or `https` URL with a host |
+| Captured path segments (`$1`, `$2`, ...) | Inserted as written |
+| Secret and KV references | Inserted as written |
+
+For example, a Tyk OAS API has this URL rewrite configuration:
+
+```json
+"urlRewrite": {
+  "enabled": true,
+  "pattern": "/(\\w+)/(\\w+)",
+  "rewriteTo": "books-service/$1/$2",
+  "triggers": [
+    {
+      "condition": "all",
+      "rewriteTo": "regional-books-service/$tyk_context.trigger-0-X-Region-0",
+      "rules": [
+        { "in": "header", "name": "X-Region", "pattern": ".+", "negate": false }
+      ]
+    }
+  ]
+}
+```
+
+The advanced trigger reads the `X-Region` header and puts its value into the rewrite target.
+
+A request to `GET /fiction/9780` with the header `X-Region: eu?admin=true` fires the trigger. The path is rewritten to `regional-books-service/eu%3Fadmin%3Dtrue`. The value stays inside one path segment, and the upstream service receives no `admin` query parameter.
+
+### Routing to a Dynamically Selected Host
+
+To route a request to a host chosen at request time, store the absolute URL in session metadata and place the `$tyk_meta` reference at the start of the rewrite target. The value must be an absolute `http` or `https` URL with a host.
+
+For example, the key's session metadata holds the target URL:
+
+```json
+"meta_data": {
+  "target": "https://backend.example.com"
+}
+```
+
+The URL rewrite configuration uses it at the start of the rewrite target:
+
+```json
+"urlRewrite": {
+  "enabled": true,
+  "pattern": "/orders",
+  "rewriteTo": "$tyk_meta.target/orders"
+}
+```
+
+Tyk Gateway sends the request to `https://backend.example.com/orders`.
+
+A `$kv{<store>:<path>}` reference that holds such a URL has the same effect.
+
+`$tyk_context` values cannot set the host, even when they hold a full URL, such as one that a custom plugin sets or a JWT claim carries.
+
+<Warning>
+Tyk Gateway sends the request to the host that the session metadata value names. Store only trusted URLs in session metadata.
+</Warning>
 
 ## Matching Behaviour
 

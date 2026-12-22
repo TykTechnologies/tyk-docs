@@ -1,0 +1,150 @@
+---
+title: "Connect Tyk Operator to Tyk Developer Portal"
+description: "Give Tyk Operator the address and Portal access token of Tyk Developer Portal with an OperatorContext, check the connection, and tune the Portal settings of Tyk Operator."
+keywords: "Tyk Operator, Developer Portal, OperatorContext, portal_url, portal_auth, Helm"
+sidebarTitle: "Connect to the Portal"
+type: how-to
+canonical: "https://tyk.io/docs/portal/operator/how-to-connect-operator-to-portal"
+noindex: true
+robots: "noindex, follow"
+---
+
+## Introduction
+
+This page shows how to connect Tyk Operator to Tyk Developer Portal. Tyk Operator can manage Portal objects only after you do this.
+
+Tyk Operator gets its connection settings from an [OperatorContext](/nightly/api-management/automations/operator#multi-tenancy-in-tyk). An `OperatorContext` holds the connection details of the components that Tyk Operator manages: Tyk Dashboard and Tyk Developer Portal. Each component has an address and separate credentials.
+
+In this guide, you get the Portal access token and store it in a Secret. You then create the `OperatorContext` and check the connection. Portal resources refer to the `OperatorContext` with `contextRef`.
+
+<Note>
+Available from Tyk Operator 1.7.0 and Tyk Developer Portal 1.21.0.
+</Note>
+
+## Before You Begin
+
+- Tyk Developer Portal 1.21.0 or later, with [TYK_PORTAL_ENABLEIDPREGISTRY](/nightly/product-stack/tyk-enterprise-developer-portal/deploy/configuration#portal_enableidpregistry) set to `true`.
+- Tyk Dashboard and Tyk Gateway 5.17.0 or later.
+- Tyk Operator 1.7.0 or later, in `pro` mode.
+
+## Get the Portal Access Token
+
+The Portal access token belongs to one API Owner account. Tyk Operator can do what that account can do. Use an account with the Provider Admin role.
+
+1. Sign in to the Admin Portal as that account.
+2. Open the profile page.
+3. Copy the token under **Personal credentials to access portal APIs**.
+
+The Portal access token does not expire. It stops working in two cases:
+
+- Someone selects **Reset Credential** on the profile page of that account.
+- The Portal setting `JwtSigningKey` changes.
+
+In both cases, copy the new Portal access token and update the Secret.
+
+## Store the Credentials in a Secret
+
+Put the Tyk Dashboard credentials and the Portal access token in one Secret with the **Dashboard** Organisation ID.
+
+Create the Secret from a manifest on standard input, so that the values do not appear in the process arguments.
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tyk-operator-conf
+  namespace: tyk-operator-system
+type: Opaque
+stringData:
+  TYK_AUTH: "${TYK_AUTH}"
+  TYK_ORG: "${TYK_ORG}"
+  TYK_PORTAL_AUTH: "${TYK_PORTAL_AUTH}"
+EOF
+```
+
+Do not enable shell tracing when you build this command.
+
+## Create the OperatorContext
+
+```yaml
+apiVersion: tyk.tyk.io/v1alpha1
+kind: OperatorContext
+metadata:
+  name: pro-with-portal
+spec:
+  secretRef:
+    namespace: tyk-operator-system
+    name: tyk-operator-conf
+  env:
+    mode: pro
+    url: http://dashboard-svc-tyk-cp-tyk-dashboard.tyk-cp.svc:3000
+    portal_url: http://portal.tyk.svc.cluster.local:3001/portal-api
+```
+
+| Field | Description |
+| :--- | :--- |
+| `env.mode` | Set to `pro`. |
+| `env.url` | The address of Tyk Dashboard. |
+| `env.portal_url` | The address of the Portal admin API. It must end with `/portal-api`. |
+| `env.portal_auth` | The Portal access token. Put it in the Secret as `TYK_PORTAL_AUTH`. A value in the `OperatorContext` replaces the value in the Secret, so leave it out. |
+
+The `portal_url` must include `/portal-api`. Without it, the address reaches the Live Portal. The Live Portal answers with a web page and the status `200`, so the error is not obvious. If the Portal is behind a proxy that adds a path, include that path. For example, `https://example.com/devportal/portal-api`.
+
+An `OperatorContext` without `portal_url` has no Portal. It does not use a Portal from the default Tyk Operator settings.
+
+## Check the Connection
+
+Tyk Operator tests the connection and reports the result in the `OperatorContext`:
+
+```bash
+kubectl get operatorcontext pro-with-portal -o jsonpath='{.status.tyk_portal}'
+```
+
+The output shows the state, and a reason when the state is not `Connected`:
+
+```json
+{"state":"Connected"}
+```
+
+| State | Meaning | Action |
+| :--- | :--- | :--- |
+| `Connected` | The Portal answered and accepted the Portal access token. | None. |
+| `Refused` | The Portal answered and rejected the Portal access token. | Replace the Portal access token. Check that the account is a Provider Admin or Super Admin. |
+| `Unavailable` | Tyk Operator could not reach the Portal, or the address did not answer as the admin API. | Check that `portal_url` ends with `/portal-api`. Check that the Portal runs and has a valid licence. |
+| `Misconfigured` | The address has no Portal access token, or the Portal access token has no address. | Add the missing value. |
+
+The `reason` field repeats what the Portal or the network reported.
+
+Tyk Operator sees changes to the `OperatorContext` and to its Secret at once. It repeats the check every five minutes while a Portal is configured.
+
+## Use an OperatorContext From Another Namespace
+
+A Portal resource uses an `OperatorContext` in its own namespace by default. To use an `OperatorContext` in another namespace, add this label to the `OperatorContext`:
+
+```yaml
+metadata:
+  labels:
+    tyk.tyk.io/allow-cross-namespace: "true"
+```
+
+Tyk Operator checks the label when you create the resource and at every reconcile, including a delete. Without the label, the resource is not `Ready` and Tyk Operator makes no call to the Portal.
+
+You can remove the label. The admission webhook then warns you how many Providers stop being managed. The Providers keep running in the Portal.
+
+The `contextRef` field is immutable on every Portal resource.
+
+You cannot delete an `OperatorContext` while a Portal resource uses it.
+
+## Tyk Operator Portal Settings
+
+You can set these in the Helm chart values or as environment variables.
+
+| Helm value | Environment variable | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `portal.resyncInterval` | `TYK_OPERATOR_PORTAL_RESYNCINTERVAL` | `15m` | How often Tyk Operator reads each Portal resource from the Portal when nothing changed in Kubernetes. Use `0` to turn the check off. |
+| `portal.providerTimeout` | `TYK_OPERATOR_PORTAL_PROVIDERTIMEOUT` | `10s` | The time limit for each create, update and sync call for a Provider. |
+| `portal.providerDeletionPolicy` | `TYK_OPERATOR_PORTAL_PROVIDERDELETIONPOLICY` | `Reject` | The deletion policy for a Provider that does not set one. Use `Restore`, `Reject` or `Cascade`. See [Delete a Provider](/nightly/portal/operator/delete-and-move-resources#delete-a-provider). |
+| Set with `envVars` | `TYK_OPERATOR_HTTPCLIENTCONFIG_TIMEOUT` | Not set | The time limit for the calls from Tyk Operator to the Portal, Dashboard and Gateway. When it is not set, Portal calls time out after 95 seconds. Provider creates, updates and syncs use `portal.providerTimeout`. Deletes of Products, Plans, OAuth 2.0 Providers, Portal Organisations and Providers wait up to 200 seconds. |
+
+Raise `portal.providerTimeout` if the sync of a Dashboard takes longer than 10 seconds. The Provider then shows `Ready=False` with the reason `Timeout`.
