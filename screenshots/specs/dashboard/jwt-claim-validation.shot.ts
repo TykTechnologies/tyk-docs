@@ -3,7 +3,7 @@
 import { test, expect, Page } from '@playwright/test';
 import { login, shot, stabilise } from '../../lib/shot';
 import { openOasSettings, scrollToTop, typeInto } from '../../lib/designer';
-import { hooli } from '../../lib/seed';
+import { hooliJwtApi } from '../../lib/seed';
 
 const DIR = 'dashboard/jwt';
 
@@ -13,7 +13,7 @@ test.beforeEach(async ({ page }) => {
 
 // Opens the seeded Tyk OAS JWT API in edit mode.
 async function openJwtApi(page: Page) {
-  await openOasSettings(page, hooli.jwtApi.id);
+  await openOasSettings(page, hooliJwtApi.id);
   await page.getByRole('heading', { name: /Claim validation/ }).waitFor();
   // Wait until the page has its final layout, so that every run scrolls to the same place.
   await stabilise(page);
