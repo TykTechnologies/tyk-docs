@@ -33,6 +33,7 @@ When a request with a JWT arrives at Tyk Gateway, after the authentication (sign
 2. **Policy Resolution**: Tyk determines which [Policy](/api-management/policies) to apply to the request:
    - From scope-to-policy mapping
    - From default policies
+   - None, when the API uses [claims-only authorization](#claims-only-authorization)
 
 3. **Update Session**: The [Session](/api-management/access-control/sessions-and-keys/understanding-sessions) is updated with the identity and policies.
 
@@ -125,7 +126,7 @@ Prior to Tyk 5.10, the base policy claim was retrieved from `policyFieldName`; s
 ### Default policies
 
 A *default policy* is a fallback option if no specific policies are identified from the JWT claims and prevents a session from being created with no authorization to interact with APIs on the Gateway.
-You **must** configure one or more default policies unless using [scope policies](/api-management/authentication/jwt-authorization#scope-policies).
+You **must** configure one or more default policies unless using [scope policies](/api-management/authentication/jwt-authorization#scope-policies) or [claims-only authorization](#claims-only-authorization).
 
 <Note>
 Prior to **Tyk 5.11.0** a default policy was required even when using scope policies.
@@ -134,7 +135,11 @@ Prior to **Tyk 5.11.0** a default policy was required even when using scope poli
 Default policies are configured using the `defaultPolicies` field in the API definition, which accepts a list of policy IDs.
 
 <Note>
-The Gateway will return `HTTP 403 Forbidden` if no default policies are configured (prior to Tyk 5.11 or if scope policies are not in use), if the referenced policies don’t exist, or if policies are invalid or incorrectly formatted.
+The Gateway returns `HTTP 403 Forbidden` if any of the following is true:
+
+- No default policies are configured, and the API uses neither scope policies nor [claims-only authorization](#claims-only-authorization). Before Tyk 5.11, a default policy is always required.
+- The referenced policies do not exist.
+- The policies are invalid or incorrectly formatted.
 </Note>
 
 
@@ -148,6 +153,63 @@ x-tyk-api-gateway:
             - 685a8af28c24bdac0dc21c28
             - 685bd90b8c24bd4b6d79443d
 ```
+
+### Claims-Only Authorization
+
+<Note>Available from Tyk 5.17.0, for Tyk OAS APIs only.</Note>
+
+A Tyk OAS API that uses JWT can authorize requests by [custom claim validation](/api-management/authentication/jwt-claim-validation#custom-claims-validation) alone, without any Policy. Use this when the claims in the token decide access, and you do not want to manage Policies.
+
+An API uses claims-only authorization when both of the following are true:
+
+- No policy source is configured
+  - `basePolicyClaims`, `defaultPolicies`, `clientBaseField`, `scopes.claims` and `scopes.scopeToPolicyMapping` are all empty
+  - The legacy fields `policyFieldName` and `scopes.claimName` are empty
+  - The API is not mapped to Policies via a [Client IdP binding](/api-management/client-idp-registry#api-mappings)
+- At least one custom claim rule blocks access
+  - The rule has the type `exact_match` or `contains` with at least one non-empty allowed value
+  - `nonBlocking` is `false` or not set
+
+<Note>
+  A `required` rule does not check the claim's value, and a non-blocking rule never rejects a request, so neither makes an API claims-only.
+</Note>
+
+```yaml
+x-tyk-api-gateway:
+  server:
+    authentication:
+      securitySchemes:
+        jwtAuth:
+          customClaimValidation:
+            tenant_id:
+              type: exact_match
+              allowedValues:
+                - acme
+```
+
+For a claims-only API:
+
+- Tyk proxies a request whose token passes **every** blocking rule. A token that fails a blocking rule gets the same `401` response as any claim validation failure.
+- No Policy applies, so Policy rate limits and quotas do not apply. [API-level and endpoint-level rate limits](/api-management/rate-limit#api-level-rate-limiting) that you configure on the API still apply.
+- The Session that Tyk creates for the user grants access to this API only.
+- No Policy applies, so there are no Policy endpoint access rights. A token that passes the blocking rules can call every endpoint of the API. To limit the endpoints, use the [Allow List](/api-management/traffic-transformation/allow-list) middleware.
+
+If an API has no policy source and no blocking `exact_match` or `contains` rule, Tyk Gateway returns `HTTP 403 Forbidden` to every request that carries a valid token. The Gateway still loads the API, and the Dashboard still saves it.
+
+#### Configure Claims-Only Authorization in the API Designer
+
+In the API Designer, leave **Policy claim**, **Default policy** and the scope mapping empty. Under **Claim validation**, add an **Exact match** or **Contains** rule with at least one allowed value, and keep **Block requests that fail this rule** selected. See [Configuring Claim Validation in the API Designer](/api-management/authentication/jwt-claim-validation#configuring-claim-validation-in-the-api-designer).
+
+Under the Policy fields, the API Designer shows what controls access to the API:
+
+- **Access is controlled by claim rules only**: the API has no Policy, and at least one blocking `exact_match` or `contains` rule has an allowed value.
+- **All requests to this API will be rejected**: one of the following is true:
+  - The API has no Policy and no blocking `exact_match` or `contains` rule with an allowed value.
+  - The API has no Policy, and a scope claim is set, but no scope is mapped to a Policy. Claim rules cannot grant access while a scope claim is set. Map a scope to a Policy, or turn off **Advanced policy-claim mapping**.
+
+The API Designer cannot currently see Client IdP Registry bindings. If a binding maps scopes to Policies for the API, the API is not claims-only. Ignore both messages in this case. Tyk accepts only tokens that carry a mapped scope, unless you also configure a default Policy. The Policies of the binding apply, and blocking claim rules still apply.
+
+<img src="/img/dashboard/jwt/claims-only-message.png" alt="The API Designer message Access is controlled by claim rules only, shown under the Policy fields of the JWT settings" />
 
 ### Scope policies
 

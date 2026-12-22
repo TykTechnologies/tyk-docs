@@ -16,6 +16,17 @@ The rules are split into three areas. Read all of them before making non-trivial
 
 [`claude/release-notes.md`](claude/release-notes.md) covers the conventions for release notes, such as the Docker image digests in the **Downloads** section. Read it before you add or update a release note.
 
+## Pull Request Labels
+
+Each pull request to `main` must have one version label before it merges.
+
+| Label | When to use it |
+|-------|----------------|
+| Product version, such as `5.17` | The change documents a feature or fix that ships in that version. Merge the PR when that version releases. |
+| `now` | The change does not depend on a release, such as a correction or a new guide for released behaviour. Merge the PR to the current latest docs when it is ready. |
+
+- Use only one of these labels. If you do not know the version, ask. Do not guess.
+
 ## Images and Screenshots
 
 - Do not delete or rename files in `img/`. Older docs versions link to `/img/...` on this branch. Add a new file instead.
