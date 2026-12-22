@@ -24,6 +24,7 @@ const COVERED = [
   'img/portal/themes',
   'img/portal/organisations',
   'img/portal/catalog',
+  'img/portal/operator',
   'img/portal/webhooks',
   'img/portal/doc-only',
   'img/portal/dcr',
