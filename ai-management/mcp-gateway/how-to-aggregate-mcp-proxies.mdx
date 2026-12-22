@@ -1,0 +1,142 @@
+---
+title: "How to Aggregate MCP Proxies"
+sidebarTitle: "Aggregate MCP Proxies"
+description: "Create a Tyk MCP Aggregator in Tyk Dashboard, choose which tools it exposes, give an agent access to it, and check the combined tool list."
+keywords: "MCP, Model Context Protocol, MCP Aggregator, aggregate MCP proxies, tool selection, x-tyk-mcp-aggregator, Tyk Dashboard"
+---
+
+<Note>Available from Tyk 5.17.0, in Tyk Enterprise Edition only</Note>
+
+This guide combines two MCP proxies, `orders` and `github`, into one [MCP Aggregator](/ai-management/mcp-gateway/mcp-aggregator) named `company-tools`. An agent then finds and calls the tools of both proxies through one endpoint. Replace the example names with your own.
+
+## Before You Begin
+
+You need:
+
+- Tyk Gateway and Tyk Dashboard 5.17.0 or later, Enterprise Edition.
+- At least one MCP proxy to aggregate. Each proxy must support MCP protocol version [`2026-07-28`](/ai-management/mcp-gateway/protocol-versions).
+- For each REST API to MCP proxy, `allow: true` on each operation that you want to expose. See [Selecting Which Operations Become Tools](/ai-management/mcp-gateway/api-to-mcp-definitions#selecting-which-operations-become-tools).
+- All the proxies in your Organisation, and deployed to the same Tyk Gateway instances.
+- A Tyk Dashboard user with permission to create MCP proxies, Policies, and keys.
+- If API ownership is enabled, ownership of each proxy that you aggregate. Administrators are exempt.
+
+## Create the Aggregator
+
+1. In the Tyk Dashboard sidebar, click **MCP**.
+
+2. Click **Add MCP Proxy**, and then select **MCP Aggregator**.
+
+    ![Create MCP Proxy choice screen with the MCP Aggregator option](/img/ai-management/mcp-create-proxy-choice-screen.png)
+
+3. In **Basic info**, enter `company-tools` as the **Name**. The name sets the listen path, `/company-tools/`.
+
+4. In **Select MCP proxies**, select `orders` and `github`. You can select up to 50 proxies.
+
+5. Check the **Alias** of each proxy. The alias is the prefix of its tool names. It can contain lowercase letters, digits, and hyphens.
+
+    ![Select MCP proxies step with github and orders selected and their aliases](/img/ai-management/mcp-aggregator-select-proxies.png)
+
+6. In **Connect your gateways**, check the **Deployment targets** and click **Save**.
+
+The new aggregator uses **Auth token** authentication. You can change this on the page of the aggregator.
+
+The page also lists each proxy under **Aggregated MCP proxies**, with its alias and tools.
+
+### Deployment Targets
+
+Tyk Dashboard sets the gateway tags of the aggregator to the tags that all the selected proxies share. You cannot change them in the wizard.
+
+If the proxies share no tag, the aggregator has no tags. Only Tyk Gateway instances that are not segmented load it.
+
+<Warning>
+If you edit the gateway tags of an aggregator later, make sure that each Tyk Gateway with those tags also loads all the aggregated proxies.
+</Warning>
+
+## Choose Which Tools to Expose
+
+This step is optional. By default, the aggregator exposes every tool that each proxy exposes. To expose only some tools, add those tools to the allow list of the aggregator.
+
+<Warning>
+The allow list is the complete list of tools that the aggregator exposes. After you add the first tool to it, agents cannot use any tool that is not on the list. Add every tool that you want to keep, from every aggregated proxy.
+</Warning>
+
+1. In the MCP proxy list, click `company-tools`.
+
+2. Open the **Primitives** tab. If you do not see **Add Primitive**, click **Edit**.
+
+3. Click **Add Primitive**. Select the **Tool** type, enter the complete tool name, such as `orders__list_orders`, as the **Name**, and then click **Add Primitive**.
+
+4. Click **Add Middleware**, select **Allow list**, and then click **Add Middleware**. This adds the tool to the allow list.
+
+    ![Primitives tab of the aggregator with the orders__list_orders tool on the allow list](/img/ai-management/mcp-aggregator-tool-allow-list.png)
+
+5. Repeat steps 3 and 4 for each other tool that you want to expose, such as `orders__create_order` and `github__create_issue`.
+
+6. Click **Save MCP Proxy**.
+
+Agents now see only the tools on the allow list. A call to any other tool is rejected.
+
+Type each name exactly. The Dashboard does not list the tool names for you to select, and names are case-sensitive. After you save, [check the tool list](#check-the-tool-list).
+
+The **Tools** column under **Aggregated MCP proxies** does not show the allow list. It shows the `tools` list in the definition of the aggregator, which you can use to limit one proxy without naming the tools of the others. See the [MCP Aggregator extension reference](/ai-management/mcp-gateway/mcp-aggregator-definitions).
+
+## Give an Agent Access
+
+The agent needs access to the aggregator only.
+
+1. [Create a Policy](/ai-management/mcp-gateway/policies) and add `company-tools` to its access rights.
+
+2. To restrict tools, turn on **Primitive based access** for `company-tools`.
+
+3. Enter the complete tool name, such as `github__create_issue`, select the **Tool** type, and click **Add**. Then set the rule to **Allowed** or **Blocked**. For more information, see [Policies on the Aggregator](/ai-management/mcp-gateway/mcp-aggregator#policies-on-the-aggregator).
+
+4. Create a key that applies the Policy.
+
+<Warning>
+Policies and authentication of the aggregated proxies do not apply to calls through the aggregator. Set every restriction for agents on the aggregator. See [Security](/ai-management/mcp-gateway/mcp-aggregator#security).
+</Warning>
+
+## Check the Tool List
+
+Send a `tools/list` request to the listen path of the aggregator.
+
+```bash
+curl -s "https://{gateway-host}/company-tools/" \
+  -H "Authorization: {api-key}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: tools/list" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/list",
+    "params": {
+      "_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+      }
+    }
+  }'
+```
+
+The response lists the tools of both proxies, each with its alias, such as `orders__list_orders`.
+
+To call a tool, send a `tools/call` request with the complete name in `params.name` and in the `Mcp-Name` header.
+
+## Troubleshooting
+
+| Problem | What to Check |
+| :------ | :------------ |
+| The tools of one proxy are missing | Search the Tyk Gateway log for `MCP aggregator omits`. Check that the proxy is loaded on the same Tyk Gateway, that its upstream answers, and that it supports `2026-07-28` |
+| `unknown tool` | Use the complete `<alias>__<tool>` name, and check the `tools` array |
+| `access to this resource has been disallowed` | Check the allow list and block list on the **Primitives** tab of the aggregator, and the rules in the Policy |
+| `upstream unavailable: aggregated MCP proxy` | The proxy named in the message does not answer. Check the proxy and its upstream |
+| `unsupported protocol version` | The client must use `2026-07-28` |
+| `is referenced by MCP aggregators` when you delete a proxy | Remove the proxy from each aggregator that the message lists, and then delete it |
+
+## Next Steps
+
+- [MCP Aggregator](/ai-management/mcp-gateway/mcp-aggregator)
+- [MCP Aggregator extension reference](/ai-management/mcp-gateway/mcp-aggregator-definitions)
+- [MCP error codes](/ai-management/mcp-gateway/error-codes)

@@ -1,0 +1,152 @@
+---
+title: "MCP Aggregator x-tyk-mcp-aggregator Extension"
+sidebarTitle: "MCP Aggregator Extension"
+description: "Field reference for the x-tyk-mcp-aggregator extension: aggregated MCP proxies, aliases, tool selection, validation errors, runtime limits, and an example."
+keywords: "MCP, Model Context Protocol, MCP Aggregator, x-tyk-mcp-aggregator, upstreams, alias, tool selection, tyk://mcp-aggregator"
+---
+
+## Availability
+
+| Component | Version | Editions |
+| :-------- | :------ | :------- |
+| Tyk Gateway | Available since v5.17.0 | Enterprise |
+| Tyk Dashboard | Available since v5.17.0 | Enterprise |
+
+## Overview
+
+An [MCP Aggregator](/ai-management/mcp-gateway/mcp-aggregator) is an [MCP proxy definition](/ai-management/mcp-gateway/mcp-proxy-definitions) with one more vendor extension, `x-tyk-mcp-aggregator`. The extension sits alongside `x-tyk-api-gateway`, at the top level of the definition. It lists the MCP proxies whose tools the aggregator serves.
+
+To create an aggregator, see [How to aggregate MCP proxies](/ai-management/mcp-gateway/how-to-aggregate-mcp-proxies).
+
+## Definition Requirements
+
+A definition that contains `x-tyk-mcp-aggregator` must meet these requirements:
+
+- It is an MCP proxy. With the Tyk Dashboard API, create and update it at `/api/mcps`.
+- `x-tyk-api-gateway.upstream.url` is `tyk://mcp-aggregator`.
+- It does not contain [`x-tyk-mcp-server`](/ai-management/mcp-gateway/api-to-mcp-definitions).
+
+`tyk://mcp-aggregator` is a fixed value. It does not name an API, and you do not replace it with an ID.
+
+## Fields
+
+| Field | Type | Required | Description |
+| :---- | :--- | :------- | :---------- |
+| `upstreams` | array of objects | Yes | The aggregated MCP proxies. From 1 to 50 entries. |
+| `upstreams[].apiId` | string | Yes | The API ID of an aggregated MCP proxy. Each proxy can appear only once. |
+| `upstreams[].alias` | string | Yes | The prefix of the tool names of this proxy. It can contain lowercase letters, digits, and hyphens. Each alias must be unique. |
+| `upstreams[].tools` | array of strings | No | The tools to expose from this proxy, named without the alias. If you omit the field, the aggregator exposes every tool that the proxy exposes. The field cannot add a tool that the proxy does not expose. |
+
+Tyk rejects any other field in the extension.
+
+## Tool Selection
+
+The aggregator publishes each tool as `<alias>__<tool>`. The complete name can be up to 128 characters.
+
+The names in `tools` are the names that the aggregated proxy publishes, including any name override on that proxy. They are case-sensitive. A selection can only narrow the tools of the proxy.
+
+When you save an aggregator, Tyk checks each new or changed entry:
+
+| Aggregated Proxy | Unknown Name in `tools` | Name Longer Than 128 Characters |
+| :--------------- | :---------------------- | :------------------------------ |
+| Generated from a REST API | Tyk rejects the definition | A selected tool causes rejection. Without a selection, the aggregator omits the tool |
+| Fronts a remote MCP server | Tyk Dashboard cannot check the name | A selected tool causes rejection. Without a selection, the aggregator omits the tool |
+
+If a selected tool later disappears from a proxy, the aggregator omits it and writes a warning to the Tyk Gateway log. The other tools continue to work.
+
+## Validation Errors
+
+| Error Message Contains | Cause |
+| :--------------------- | :---- |
+| `at least one aggregated MCP proxy is required` | `upstreams` is empty or missing |
+| `at most 50 aggregated MCP proxies are allowed` | `upstreams` has more than 50 entries |
+| `aliases may contain only lowercase letters, digits and hyphens` | An `alias` has another character |
+| `aliases must be unique` | Two entries have the same `alias` |
+| `each aggregated MCP proxy may be listed only once` | Two entries have the same `apiId` |
+| `select at least one tool or omit the field` | `tools` is an empty array |
+| `requires upstream.url` | `upstream.url` is not `tyk://mcp-aggregator` |
+| `cannot be configured on the same MCP proxy` | The definition also contains `x-tyk-mcp-server` |
+| `is an aggregator` | An entry refers to another aggregator |
+| `is not an MCP proxy` | An entry refers to an API of another type |
+| `belongs to a different organisation` | An entry refers to a proxy in another Organisation |
+| `not found` | No proxy has the `apiId`, a selected tool does not exist, or the proxy is not loaded on the Tyk Gateway |
+| `owned by another user or team` | API ownership is enabled and you do not own an aggregated proxy |
+
+## Runtime Limits
+
+Tyk Gateway applies these limits to each request. You cannot change them unless the table says so.
+
+| Limit | Value | When Exceeded |
+| :---- | :---- | :------------ |
+| Time to list the tools of one aggregated proxy | 5 seconds | The aggregator omits that proxy from the list |
+| Size of the tool list from one aggregated proxy | 8 MiB | The aggregator omits that proxy from the list |
+| Pages in the tool list from one aggregated proxy | 100 | The aggregator omits that proxy from the list |
+| Tools in the combined list | 10,000 | The aggregator omits the proxies that do not fit |
+| Size of the tool definitions in the combined list | 32 MiB | The aggregator omits the proxies that do not fit |
+| Size of one response from an aggregated proxy | 10 MiB. Change it with `http_server_options.max_response_body_size` in the Tyk Gateway configuration | The request to that proxy fails |
+
+A shorter `upstream.enforceTimeout` on the aggregator also applies to the tool list. Tool calls have no timeout by default.
+
+## Example
+
+This aggregator exposes two tools from one proxy and every tool from another. It uses auth token authentication.
+
+```json
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "company-tools",
+    "version": "1.0.0"
+  },
+  "paths": {},
+  "components": {
+    "securitySchemes": {
+      "authToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization"
+      }
+    }
+  },
+  "security": [
+    { "authToken": [] }
+  ],
+  "x-tyk-api-gateway": {
+    "info": {
+      "name": "company-tools",
+      "state": { "active": true }
+    },
+    "server": {
+      "listenPath": { "value": "/company-tools/", "strip": true },
+      "authentication": {
+        "enabled": true,
+        "securitySchemes": {
+          "authToken": { "enabled": true }
+        }
+      }
+    },
+    "upstream": {
+      "url": "tyk://mcp-aggregator"
+    }
+  },
+  "x-tyk-mcp-aggregator": {
+    "upstreams": [
+      {
+        "apiId": "{orders-proxy-id}",
+        "alias": "orders",
+        "tools": ["list_orders", "create_order"]
+      },
+      {
+        "apiId": "{github-proxy-id}",
+        "alias": "github"
+      }
+    ]
+  }
+}
+```
+
+## Next Steps
+
+- [MCP Aggregator](/ai-management/mcp-gateway/mcp-aggregator)
+- [Manage MCP proxies with the API](/ai-management/mcp-gateway/mcp-api-extensions)
+- [MCP error codes](/ai-management/mcp-gateway/error-codes)

@@ -1,0 +1,136 @@
+---
+title: "MCP Aggregator"
+sidebarTitle: "MCP Aggregator"
+description: "Combine the tools of several MCP proxies behind one endpoint with the Tyk MCP Aggregator, and understand how Tyk Gateway secures and routes each request."
+keywords: "MCP, Model Context Protocol, MCP Aggregator, aggregate MCP proxies, tool namespacing, x-tyk-mcp-aggregator, MCP proxy, Tyk MCP Gateway"
+---
+
+## Availability
+
+| Component | Version | Editions |
+| :-------- | :------ | :------- |
+| Tyk Gateway | Available since v5.17.0 | Enterprise |
+| Tyk Dashboard | Available since v5.17.0 | Enterprise |
+
+## What Is an MCP Aggregator
+
+An MCP Aggregator is an MCP proxy that combines the tools of other MCP proxies into one endpoint. An agent connects to the aggregator, sees one list of tools, and calls any of them. It does not need a separate connection for each proxy.
+
+For example, a `company-tools` aggregator can combine an `orders` proxy, [generated from a REST API](/ai-management/mcps/api-to-mcp), with a `github` proxy that fronts a remote MCP server.
+
+The proxies behind the aggregator are its *aggregated MCP proxies*. The aggregator does not copy or change them, and you can still call each one directly.
+
+## How a Request Is Handled
+
+```mermaid
+graph TD
+    A[Agent] -->|"tools/call orders__list_orders"| B[MCP Aggregator]
+    B -->|"tools/call list_orders"| C[orders MCP proxy]
+    B -.-> D[github MCP proxy]
+    C --> E[Orders REST API]
+    D -.-> F[GitHub MCP server]
+```
+
+1. The agent sends a request to the listen path of the aggregator.
+2. The aggregator authenticates the agent and applies its own Policies and middleware.
+3. For `tools/list`, Tyk Gateway requests the tools of each aggregated proxy and returns one combined list.
+4. For `tools/call`, Tyk Gateway finds the proxy that owns the tool and forwards the call to it.
+
+Tyk Gateway forwards these calls internally, without a network request to the aggregated proxy. The arguments and the result pass through unchanged.
+
+## Tool Names
+
+You give each aggregated proxy an alias. The aggregator publishes each tool as `<alias>__<tool>`, with two underscores. The `search` tool of the `orders` proxy becomes `orders__search`, so it cannot clash with `github__search`.
+
+An alias can contain lowercase letters, digits, and hyphens. The complete name can be up to 128 characters.
+
+By default, the aggregator publishes every tool that each aggregated proxy exposes. A [REST API to MCP](/ai-management/mcps/api-to-mcp) proxy exposes only the operations that have `allow: true`. If none has it, the aggregator publishes no tools from that proxy. See [Selecting Which Operations Become Tools](/ai-management/mcp-gateway/api-to-mcp-definitions#selecting-which-operations-become-tools).
+
+You can limit which tools the aggregator exposes. The Tyk Dashboard wizard does not offer this selection. After you create the aggregator, add each tool that you want to expose to the allow list, in the **Primitives** tab. You can also set a `tools` list for a proxy in the definition of the aggregator. See [Choose Which Tools to Expose](/ai-management/mcp-gateway/how-to-aggregate-mcp-proxies#choose-which-tools-to-expose).
+
+Tool names, descriptions, and input schemas come from the aggregated proxy. The aggregator only adds the prefix. It sorts the combined list by name.
+
+## Security
+
+The aggregator is the security boundary for agent traffic. An agent needs access to the aggregator only. It does not need access to the aggregated proxies.
+
+<Warning>
+An aggregator can reach tools that the agent cannot call directly. Configure authentication and Policies on the aggregator. A keyless aggregator exposes its tools to anyone who can reach it.
+</Warning>
+
+### Controls That Do Not Apply
+
+On calls from an aggregator, Tyk Gateway skips these controls of the aggregated proxy:
+
+| Control | Detail |
+| :------ | :----- |
+| Authentication | Includes auth token, JWT, Basic, HMAC, OpenID Connect, OAuth, and gRPC or Python custom authentication |
+| Client certificate allow list | The connection of the agent ends at the aggregator |
+| Policies and keys | Includes access rights, per-key rate limits, and quotas |
+| OAuth 2.0 scope checks | Configure scope checks on the aggregator |
+| Token exchange | The upstream of the aggregated proxy receives no exchanged token |
+
+Direct calls to the aggregated proxy still use all of these controls.
+
+### Controls That Still Apply
+
+The aggregated proxy continues to apply:
+
+- Its tool allow and block lists, and its tool-level middleware.
+- Its API-level rate limit on tool calls. Direct traffic and aggregator traffic share this limit.
+- Its endpoint and tool rate limits.
+- Its IP allow and block lists, and its request size limits.
+- Its authentication to the upstream service.
+
+### Upstream Authentication
+
+The aggregator does not forward the credentials or cookies of the agent to the aggregated proxies. An aggregated proxy cannot read the identity or token claims of the agent. To authenticate to an upstream service, configure a credential on the aggregated proxy.
+
+These methods work through an aggregator:
+
+| The Upstream Service Needs | Configure on the Aggregated Proxy |
+| :------------------------- | :-------------------------------- |
+| A static token, such as a personal access token (PAT) or an API key | **Transform Request Headers**, to add the header that the service expects, such as `Authorization: Bearer <token>` |
+| Basic authentication | [Upstream basic authentication](/api-management/upstream-authentication/basic-auth) |
+| OAuth 2.0 client credentials | [Upstream OAuth](/ai-management/mcp-gateway/oauth-2-1#upstream-oauth) |
+
+With each of these methods, all agents use the same upstream identity. The upstream service sees the owner of the credential, not the agent. To keep a token out of the proxy definition, store it in [Secrets Management](/tyk-configuration-reference/kv-store).
+
+These methods do not work through an aggregator, because they need a credential from the agent:
+
+- An agent that sends its own token or PAT for the upstream service.
+- [Token exchange](/ai-management/mcp-gateway/oauth-2-1#token-exchange).
+- An OAuth sign-in between the agent and the upstream MCP server.
+
+## Policies on the Aggregator
+
+Tool rules in a [Policy](/ai-management/mcp-gateway/policies) for an aggregator use the complete tool name. For example, `orders__.*` in an allow list matches every tool from the `orders` proxy. Allow and block lists are case-sensitive, and a rule for `search` does not match `orders__search`.
+
+<Note>
+By default, a per-tool rate limit also matches longer names that start with the same text. A limit on `orders__create` also applies to `orders__create_order`. To match one tool only, end the name with `$`.
+</Note>
+
+## Unavailable Proxies
+
+If one aggregated proxy does not answer, the aggregator leaves its tools out of the list and writes a warning to the Tyk Gateway log. Tools from the other proxies continue to work. A call to a tool of the unavailable proxy returns an error.
+
+If no aggregated proxy answers, `tools/list` returns an error.
+
+## Limitations
+
+- The aggregator combines tools only. It does not combine resources or prompts.
+- The aggregator supports only MCP protocol version [`2026-07-28`](/ai-management/mcp-gateway/protocol-versions). Each aggregated proxy must support this version.
+- Every aggregated proxy must be in the same Organisation as the aggregator, and loaded on the same Tyk Gateway.
+- An aggregator cannot include another aggregator.
+- An aggregator can include up to 50 MCP proxies.
+- The aggregator returns results when they are complete. It does not stream results or progress messages.
+- Tool calls have no aggregator timeout by default. To set one, configure `upstream.enforceTimeout` on the aggregator.
+- To cancel a tool call, close the connection. The aggregator does not act on `notifications/cancelled`.
+
+## Next Steps
+
+- [How to aggregate MCP proxies](/ai-management/mcp-gateway/how-to-aggregate-mcp-proxies)
+- [MCP Aggregator extension reference](/ai-management/mcp-gateway/mcp-aggregator-definitions)
+- [Manage MCP proxies in Tyk Dashboard](/ai-management/mcp-gateway/managing-proxies)
+- [Configure Policies for MCP proxies](/ai-management/mcp-gateway/policies)
+- [Manage MCP proxies with the API](/ai-management/mcp-gateway/mcp-api-extensions)
