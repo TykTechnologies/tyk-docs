@@ -1,0 +1,145 @@
+---
+title: "Manage Portal Organisations and Teams With Tyk Operator"
+description: "Manage Organisations and Teams in Tyk Developer Portal with the TykPortalOrganisation and TykPortalTeam resources, and use them as the audience of a Private Catalogue."
+keywords: "Tyk Operator, Developer Portal, TykPortalOrganisation, TykPortalTeam, Portal Organisation, Team, API Consumer, audience"
+sidebarTitle: "Manage Organisations and Teams"
+type: concept
+---
+
+## Introduction
+
+A [Portal Organisation](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/managing-access/manage-api-consumer-organisations#managing-organisations) is a group of API Consumers, such as a partner company, a department or a business unit. A [Team](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/managing-access/manage-api-consumer-organisations#working-with-teams) is a smaller group inside a Portal Organisation, such as one project. They define who sees a [Private Catalogue](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/managing-access/manage-catalogues).
+
+For example, Acme is a partner that consumes your APIs. You create a Portal Organisation `acme`, and inside it a Team `blue` for one project.
+
+- A Private Catalogue that names `acme` in its [audience](/portal/operator/products-plans-and-catalogues#audience) is visible to everyone in Acme.
+- A Private Catalogue with an audience set to `blue` is visible only to the members of the project team.
+
+<Note>
+Available from Tyk Operator 1.7.0 and Tyk Developer Portal 1.21.0.
+</Note>
+
+Tyk Operator manages the Portal Organisations and Teams using the two resources described on this page:
+
+1. `TykPortalOrganisation` declares a Portal Organisation.
+2. `TykPortalTeam` declares a Team in a Portal Organisation.
+
+API Consumers, their Team membership, their apps and their credentials stay self-service in the Portal.
+
+Before you create these resources, [connect Tyk Operator to the Portal](/portal/operator/how-to-connect-operator-to-portal).
+
+<Note>
+A Portal Organisation is not a Dashboard Organisation. A Dashboard Organisation is a tenant of Tyk Dashboard, with its own APIs, keys and users. A Portal Organisation is a group of API Consumers in Tyk Developer Portal. They are different objects in different products. The `TykPortalOrganisation` resource never creates or changes a Dashboard Organisation.
+</Note>
+
+## Portal Organisations
+
+`TykPortalOrganisation` declares a Portal Organisation.
+
+```yaml
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalOrganisation
+metadata:
+  name: acme
+spec:
+  contextRef:
+    name: pro-with-portal
+  displayName: Acme Corp
+```
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `contextRef` | No | The `OperatorContext` that connects the resource to the Portal. If you omit it, Tyk Operator uses its default connection. |
+| `displayName` | Yes | The name in the Portal. It has at most 255 characters and cannot be blank. A change renames the Portal Organisation. |
+| `deletionPolicy.portal` | No | `Delete` (the default) or `Orphan`. A delete waits for the Teams and the Catalogues that name the Portal Organisation. See [Delete a Portal Organisation](/portal/operator/delete-and-move-resources#delete-a-portal-organisation). |
+
+### The Default Organisation
+
+Every Portal has a [Default Organisation](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/managing-access/manage-api-consumer-organisations#default-organisation). It is the home of API Consumers who do not belong to another Portal Organisation. Tyk Operator never manages this Portal Organisation.
+
+A resource can point at the Default Organisation by accident. Tyk Operator finds a Portal Organisation by a [custom ID](#resource-names) that comes from the namespace and `name` of the resource, not from `displayName`. If that custom ID belongs to the Default Organisation, the resource shows `Synced=False` with the reason `DefaultOrganisation`, and Tyk Operator writes nothing to the Portal. Use another name or namespace for the resource.
+
+## Teams
+
+`TykPortalTeam` declares a Team in a Portal Organisation.
+
+```yaml
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalTeam
+metadata:
+  name: blue
+spec:
+  organisationRef:
+    name: acme
+  displayName: Blue team
+```
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `organisationRef` | Unless `organisationID` is set | The name of the `TykPortalOrganisation` in the same namespace that the Team belongs to. Immutable. |
+| `displayName` | Yes | The name in the Portal. It has at most 255 characters and cannot be blank. A change renames the Team. |
+| `deletionPolicy.portal` | No | `Delete` (the default) or `Orphan`. A delete waits for the Catalogues that name the Team. See [Delete and Move Portal Resources](/portal/operator/delete-and-move-resources). |
+| `organisationID` | Unless `organisationRef` is set | For a Portal Organisation that Tyk Operator does not manage. The `CID` (custom ID) of the Portal Organisation, which the Portal API returns. A value that has only digits is refused. Immutable. |
+| `contextRef` | No | Allowed only with `organisationID`. The `OperatorContext` that connects the Team to the Portal. If you omit it, Tyk Operator uses its default connection. Immutable. |
+
+Each Team belongs to exactly one Portal Organisation. How you link the Team to it depends on whether Tyk Operator manages that Portal Organisation:
+
+| Portal Organisation | `organisationRef` | `organisationID` | `contextRef` |
+| :--- | :--- | :--- | :--- |
+| Managed by Tyk Operator | Names the `TykPortalOrganisation` | Not allowed | Not allowed |
+| Not managed by Tyk Operator | Not allowed | The `CID` (custom ID) of the Portal Organisation | Optionally names the `OperatorContext` |
+
+### The Default Team
+
+When you create a Portal Organisation with the name `<orgName>`, the Portal automatically creates its [Default Team](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/managing-access/manage-api-consumer-organisations#default-team), named `<orgName> All users`. If you rename the Portal Organisation, the Default Team name is not changed.
+
+Tyk Operator never manages the Default Team. It is the home of API Consumers who belong to no other Team. They should see Catalogues at the Portal Organisation level only.
+
+### References
+
+A Team names its Portal Organisation. Tyk Operator creates the Team only when that Portal Organisation is in the Portal.
+
+With `organisationRef`, you can apply the Portal Organisation and the Team together, in any order. The Team waits, and shows `ResolvedRefs=False` with one of these reasons:
+
+| Portal Organisation | Reason |
+| :--- | :--- |
+| Missing | `RefNotFound` |
+| Being deleted, or not in the Portal yet | `RefNotReady` |
+
+This is waiting, not a failure.
+
+With `organisationID`, Tyk Operator reads the Portal Organisation in the Portal first. If the Portal does not know it, the Team shows `ResolvedRefs=False` with the reason `RefNotFound`. Tyk Operator tries again at its next check.
+
+## Resource Names
+
+Tyk Operator finds a Portal Organisation or Team by its custom ID, which the Portal API calls the `CID`. It derives the custom ID from the `namespace/name` of the resource. The `namespace/name` can have at most 191 characters, because the custom ID must fit the limit of the Portal.
+
+If a Portal Organisation or Team already exists at the custom ID, Tyk Operator takes it over and renames it to `displayName`. This holds whoever created it.
+
+### Name Conflicts
+
+Portal Organisation names are unique in the Portal. Team names are unique inside a Portal Organisation, so another Portal Organisation can use the same Team name.
+
+If the `displayName` that you set is already taken, the Portal refuses the create or rename. The resource shows `Synced=False` with the reason `NameConflict`, and Tyk Operator overwrites nothing. Choose another `displayName`, or rename the other Portal Organisation or Team in the Portal. Tyk Operator tries again at its next check.
+
+Two Teams cannot swap names in one step, because the Portal refuses each rename while the other Team holds the name. Give one Team a temporary name first.
+
+### Custom ID Conflicts
+
+Team custom IDs are unique across all Portal Organisations. If a Team in another Portal Organisation has the custom ID of the resource, the Portal refuses to create the Team. The resource shows `Synced=False` with the reason `CustomIDConflict`, and Tyk Operator deletes nothing. Use another name for the resource. Tyk Operator tries again at its next check.
+
+## Changes Made Outside Kubernetes
+
+Tyk Operator makes each Portal Organisation and Team match its Kubernetes resource. Change them in that resource, not in the Admin Portal. Tyk Operator checks every 15 minutes by default. To change the interval, see [Connect Tyk Operator to the Portal](/portal/operator/how-to-connect-operator-to-portal#tyk-operator-portal-settings).
+
+If you change the name of a Portal Organisation or Team in the Admin Portal, Tyk Operator sets it back to `displayName`.
+
+If you delete a Portal Organisation or Team in the Admin Portal, Tyk Operator creates it again at its next check. It uses the same custom ID and emits the event `Recreated`. A new Portal Organisation has a new Default Team and no API Consumers. A new Team has no members.
+
+<Warning>
+Delete Portal Organisations and Teams through their resources.
+
+A delete in the Portal removes the same things as a delete of the resource. See [What a Delete Removes](/portal/operator/delete-and-move-resources#what-a-delete-removes). The Portal also removes a deleted Portal Organisation from the audience of every Catalogue that uses it. If it was the whole audience, the Private Catalogue is then visible to every logged-in API Consumer. This lasts until Tyk Operator creates the Portal Organisation again and the Catalogue restores its audience.
+
+If you delete a Team in the Portal, nobody in that Team sees the Catalogue. Tyk Operator creates the Team again at its next check, and the new Team has no members.
+</Warning>
