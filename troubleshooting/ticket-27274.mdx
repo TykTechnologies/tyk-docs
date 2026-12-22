@@ -1,0 +1,60 @@
+---
+title: "Responding to compromised eMudhra intermediate certificates in Tyk deployments"
+description: "Customer on Tyk Gateway 5.8.9 asked whether that version includes Tyk's fix for the October 2026 compromise of eight eMudhra intermediate certificates. Support confirmed 5.8.9 is affected, supplied the list of fixed versions, and referred the customer to the security-updates email containing the fix and workaround. There is no public documentation of this incident, of how Tyk components rely on the container's OS CA trust store, or of how to remove a revoked intermediate from that trust store in self-managed Docker/Helm deployments."
+---
+
+## Overview
+
+In October 2026, eight eMudhra intermediate certificates were found to be compromised. Because these intermediates chain to roots trusted by most operating systems and browsers, any TLS client that trusts the eMudhra hierarchy can be tricked into accepting a certificate chain presented by an attacker who is able to intercept traffic. Tyk published fixed releases for affected products and a workaround for customers who cannot upgrade immediately.
+
+This article explains how Tyk components decide which certificates to trust, how to tell whether your deployment is affected, and how to upgrade or apply the workaround.
+
+## Who is affected
+
+- Self-managed deployments of Tyk Gateway, Tyk Dashboard and any other Tyk component that validates outbound TLS connections against the operating system trust store, running a version older than the fixed releases listed in Tyk's security update bulletin for this incident.
+- Customers whose deployments rely on the container's or host's operating system trust store to validate outbound connections (to upstream APIs, the Dashboard, external services or data stores) are exposed even if they only serve inbound TLS.
+- Check whether your deployment is affected by comparing your deployed version against the fixed versions published in the Tyk Security Updates bulletin and the corresponding product release notes.
+
+The fix is delivered through the release and the `ca-certificates` bundle shipped in the container base image, so there is no Gateway configuration flag that turns the fix on or off.
+
+## How Tyk Gateway decides which certificates to trust
+
+- **Upstream connections:** Tyk Gateway validates the certificate chain presented by the upstream service against the operating system trust store of the host or container (typically `/etc/ssl/certs` and the concatenated bundle). The Gateway does not expose a global trusted-CA-bundle setting for upstream proxy connections; when no `RootCAs` is set, Go falls back to the system trust pool.
+- **Dashboard and Control API connections:** the Gateway uses the system CA store of the Gateway host and does not allow a separate CA set to be configured for that connection.
+- **Per-dependency overrides:** some outbound paths can be given an explicit CA, for example Redis (`storage.ca_file`), external services (`ca_file` or certificate store IDs) and the OpenTelemetry exporter (`opentelemetry.tls.ca_file`).
+- **Certificate pinning:** `security.pinned_public_keys` (globally or per API) validates a specific public key and therefore rejects chains issued by any other CA, including a compromised intermediate.
+
+## Remediation
+
+### Upgrade (recommended)
+
+Upgrade every affected component to a fixed release or later. Check the Tyk Security Updates bulletin for this incident and the release notes for each product for the fixed version list.
+
+### Workaround for self-managed deployments
+
+If you cannot upgrade immediately, replace the trust store used by the container with a bundle that no longer contains the compromised eMudhra intermediates.
+
+1. Obtain an up-to-date CA bundle from your operating system vendor or your organisation's PKI team that excludes the revoked eMudhra intermediates.
+2. Mount it into the container: for Docker, bind-mount the bundle over the image's bundle path (for example `-v $(pwd)/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro`); for Helm (`tyk-gateway`, `tyk-stack`, `tyk-control-plane` and `tyk-data-plane` charts), use the chart's `extraVolumes` and `extraVolumeMounts` values to mount the bundle at the same path.
+3. Optionally point the Go runtime explicitly at your bundle by setting `SSL_CERT_FILE` (and/or `SSL_CERT_DIR`) through the charts' `extraEnvs` value. This is useful on minimal images where the default bundle location is not writable.
+4. Restart the pods or containers.
+
+> Note: several Tyk images are published on minimal or distroless base images, so `update-ca-certificates` may not be available inside the running container. Mounting a complete bundle is preferable to adding a single file, because adding a file cannot remove a revoked certificate that is already present in the base image bundle.
+
+### Reduce future exposure
+
+- Enable certificate pinning (`security.pinned_public_keys` globally, or certificate pinning on individual upstreams) for critical upstream connections so that a compromised CA cannot be used to impersonate them.
+- Configure explicit CA files or certificate store entries for dependencies that support them (Redis, external services, OpenTelemetry) instead of relying solely on the system trust store.
+
+## Verification
+
+1. Restart the affected components and confirm they start cleanly.
+2. Send a request through the Gateway to an upstream API and confirm the TLS handshake succeeds.
+3. Test against an endpoint presenting a chain issued by the revoked intermediates and confirm the Gateway rejects it. A rejection is logged as `x509: certificate signed by unknown authority`.
+4. Confirm the deployed container image tag or the version reported by the Gateway matches a fixed release listed in the security update bulletin.
+
+## Applies To
+
+- Tyk Gateway
+- Tyk Dashboard
+- Any self-managed Tyk component that validates outbound TLS using the operating system trust store
