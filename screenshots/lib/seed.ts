@@ -1,3 +1,6 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { X509Certificate } from 'crypto';
 import { request } from '@playwright/test';
 import { env, docsUser } from './env';
 
@@ -264,6 +267,78 @@ export async function ensureGlobexApis(key: string) {
   }
 }
 
+// A public certificate (fixed validity dates, no private key) and three APIs that
+// reference it, for the certificate details spec. Hooli names start with HOOLI_PREFIX.
+export const HOOLI_PREFIX = 'Hooli ';
+export const hooliCert = { file: path.join(__dirname, '..', 'fixtures', 'hooli-payments-cert.pem') };
+
+// Uploads the certificate and returns its ID: the organisation ID followed by the
+// SHA-256 fingerprint. Safe to run again: an existing certificate is left as is.
+export async function ensureHooliCert(key: string): Promise<string> {
+  const pem = fs.readFileSync(hooliCert.file);
+  const id = env.orgId + new X509Certificate(pem).fingerprint256.replace(/:/g, '').toLowerCase();
+  const form = new FormData();
+  form.append('file', new Blob([pem]), 'hooli-payments-cert.pem');
+  const res = (await (await fetch(env.dashboardUrl + '/api/certs', { method: 'POST', headers: { Authorization: key }, body: form })).json()) as any;
+  if (res.id !== id && !/already exists/i.test(res.Message ?? '')) throw new Error('Cannot upload the certificate: ' + JSON.stringify(res));
+  return id;
+}
+
+// Payments: client mTLS on, upstream mTLS switched off, segment tag us-east. Legacy: deactivated.
+function hooliOas(name: string, id: string, certId: string, active: boolean, upstreamMtls: boolean, tags: string[]) {
+  const doc = oasApi(name, id, `/${id}/`, {}, false);
+  const x = doc['x-tyk-api-gateway'] as any;
+  x.info.state.active = active;
+  x.server.clientCertificates = { enabled: true, allowlist: [certId] };
+  if (tags.length) x.server.gatewayTags = { enabled: true, tags };
+  if (upstreamMtls) {
+    x.upstream.mutualTLS = { enabled: false, domainToCertificateMapping: [{ domain: '*', certificate: certId }] };
+  }
+  return doc;
+}
+
+export const hooli = {
+  payments: 'Hooli Payments API #payments',
+  orders: 'Hooli Orders API #orders',
+  legacy: 'Hooli Legacy Payments API #payments',
+};
+
+export async function ensureHooliApis(key: string, certId: string) {
+  const apis = ((await api(key, '/apis?p=-1')).apis ?? []) as any[];
+  const has = (n: string) => apis.some((a) => a.api_definition?.name === n);
+  const oas = [
+    hooliOas(hooli.payments, 'hooli-payments', certId, true, true, ['us-east']),
+    hooliOas(hooli.legacy, 'hooli-legacy-payments', certId, false, false, []),
+  ];
+  for (const doc of oas) {
+    if (has(doc.info.title)) continue;
+    const res = await api(key, '/apis/oas', 'POST', doc);
+    if (res.Status !== 'OK') throw new Error(`Cannot create ${doc.info.title}: ` + JSON.stringify(res));
+  }
+  if (!has(hooli.orders)) {
+    const classic = {
+      name: hooli.orders,
+      slug: 'hooli-orders',
+      api_id: 'hooli-orders',
+      org_id: env.orgId,
+      use_keyless: false,
+      use_standard_auth: false,
+      use_mutual_tls_auth: true,
+      client_certificates: [certId],
+      tags: ['eu-west'],
+      active: true,
+      proxy: { listen_path: '/hooli-orders/', target_url: httpbin, strip_listen_path: true },
+      version_data: {
+        not_versioned: true,
+        default_version: 'Default',
+        versions: { Default: { name: 'Default', use_extended_paths: true, extended_paths: {} } },
+      },
+    };
+    const res = await api(key, '/apis', 'POST', { api_definition: classic });
+    if (res.Status !== 'OK') throw new Error(`Cannot create ${hooli.orders}: ` + JSON.stringify(res));
+  }
+}
+
 // User groups for the user groups spec. Specs that show the list hide groups
 // whose name does not start with GLOBEX_PREFIX.
 export const globexUserGroups = [
@@ -332,4 +407,5 @@ export async function seedDashboard() {
   await ensureGlobexApis(key);
   await ensureGlobexUserGroups(key);
   await ensureNumberConversionApi(key);
+  await ensureHooliApis(key, await ensureHooliCert(key));
 }
