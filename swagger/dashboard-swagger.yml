@@ -2048,6 +2048,59 @@ paths:
       summary: Get API Categories
       tags:
       - APIs
+  /api/apis/tags:
+    get:
+      description: Get every gateway segment tag on the APIs you can see, with the
+        number of APIs that carry each, sorted by name. Tags are listed whether or
+        not the API's segment tagging is switched off (`tags_disabled`). The `tags`
+        filter on `/api/certs/{certId}/apis` matches only APIs where it is on.
+      operationId: getAllApiTags
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                tags:
+                - count: 3
+                  name: eu-west
+                - count: 1
+                  name: us-east
+              schema:
+                $ref: '#/components/schemas/AllTagsResponse'
+          description: API segment tags
+        "401":
+          content:
+            application/json:
+              example:
+                Message: Not authorised
+                Meta: null
+                Status: Error
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              example:
+                Message: 'access denied: You do not have permission to access  /api/apis/tags'
+                Meta: null
+                Status: Error
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+          description: Forbidden
+        "500":
+          content:
+            application/json:
+              example:
+                Message: Could not retrieve APIs
+                Meta: null
+                Status: Error
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+          description: Internal server error.
+      summary: Get API segment tags
+      tags:
+      - APIs
   /api/apis/groups:
     get:
       description: This will return a map/hashmap with categories as keys and the
@@ -4592,7 +4645,7 @@ paths:
               example: { Status: OK, Message: MCP Proxy definition created, ID: e30bee13ad4248c3b529a4c58bb7be4e }
               schema:
                 oneOf:
-                - { $ref: '#/components/schemas/ApiResponse' }
+                - { $ref: '#/components/schemas/ApiSaveResponse' }
                 - allOf:
                   - $ref: '#/components/schemas/OAS3Document'
                   - $ref: '#/components/schemas/TykVendorExtension'
@@ -4678,7 +4731,7 @@ paths:
         "200":
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ApiResponse' }
+              schema: { $ref: '#/components/schemas/ApiSaveResponse' }
           description: MCP Proxy definition updated.
         "400": { description: Validation failed,                  content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponse' } } } }
         "404": { description: MCP Proxy definition not found,     content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponse' } } } }
@@ -4712,7 +4765,7 @@ paths:
                 Meta: null
                 Status: OK
               schema:
-                $ref: '#/components/schemas/ApiResponse'
+                $ref: '#/components/schemas/ApiSaveResponse'
           description: The patch was applied, or changed nothing ("Api unchanged").
           headers:
             ETag:
@@ -6349,6 +6402,26 @@ paths:
           required: true
           schema:
             type: string
+        - description: When true, return only APIs with at least one active use of the certificate. `pages` and `total_count` reflect the filtered list; `active_apis`, `referencing_only` and `inaccessible_apis` do not change.
+          in: query
+          name: active_only
+          required: false
+          schema:
+            type: boolean
+        - description: Comma separated list of categories you want to filter APIs by. The parameter can also be repeated. Returns APIs in any of the categories. Matching is exact and case-sensitive.
+          example: payments,risk
+          in: query
+          name: category
+          required: false
+          schema:
+            type: string
+        - description: Comma separated list of gateway segment tags to filter APIs by. The parameter can also be repeated. Returns APIs with any of the tags, and never an API whose segment tagging is switched off (`tags_disabled` true). Matching is exact and case-sensitive.
+          example: us-east,eu-west
+          in: query
+          name: tags
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           content:
@@ -6356,6 +6429,10 @@ paths:
               example:
                 cert_id: "5e9d9544a1dcd60001d0ed208edce514c2d0a866063550c64d6c90be99d01561ac5aa7e82b8610b7e273d37d"
                 pages: 1
+                active_apis: 1
+                referencing_only: 1
+                inaccessible_apis: 0
+                total_count: 2
                 apis:
                   - api_id: "663a4ed9b6be920001b191ae"
                     name: "First API"
@@ -6363,14 +6440,44 @@ paths:
                       - client
                       - upstream
                     tyk_api_type: "Tyk OAS"
+                    active: true
+                    uses:
+                      - type: client
+                        active: false
+                      - type: upstream
+                        active: true
+                    categories:
+                      - payments
+                    tags:
+                      - edge-eu
+                    tags_disabled: false
                   - api_id: "663a5ed9b6be920001b191ae"
                     name: "Second API"
                     usage_type:
                       - server
                     tyk_api_type: "Tyk OAS"
+                    active: false
+                    uses:
+                      - type: server
+                        active: false
+                    categories:
+                      - risk
+                    tags:
+                      - edge-us
+                    tags_disabled: true
               schema:
                 $ref: '#/components/schemas/APIsUsingCertificate'
           description: Linked APIs listed
+        "400":
+          content:
+            application/json:
+              example:
+                Message: 'Invalid `active_only` value: expected `true` or `false`'
+                Meta: null
+                Status: Error
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+          description: The active_only value is not `true` or `false`.
         "404":
           content:
             application/json:
@@ -6392,6 +6499,87 @@ paths:
                 $ref: '#/components/schemas/ApiResponse'
           description: Not authorized to retrieve the APIs associated with the certificate.
       summary: List APIs lined to a certificate
+      tags:
+        - Certificates
+  /api/certs/{certId}/gateways:
+    get:
+      description: |-
+        List the Gateways that use a certificate, grouped by data plane. A Gateway is listed when it uses the certificate in its own configuration, or through a loaded API whose use of the certificate is switched on.
+
+        Data Plane Gateways are read from the records MDCB keeps for them, and only those of your organisation are listed. They are grouped by their `slave_options.group_id`, or `ungrouped` when it isn't set. Gateways connected directly to the Dashboard serve every organisation, and are returned as one group of type `direct`. For those, `api_ids` only lists your organisation's APIs, and a Gateway that only uses the certificate through another organisation's API isn't listed.
+
+        A certificate that a Gateway sets by file path or inline is matched by its fingerprint. `gateways_not_reporting` counts connected Gateways that are on a version that doesn't report the certificates it uses, so the list may be incomplete while it isn't zero. Data Plane Gateways connected through a version of MDCB that doesn't record their organisation are neither listed nor counted.
+      operationId: getGatewaysByCertificate
+      parameters:
+        - description: ID of the certificate whose Gateways you want to list.
+          example: 5e9d9544a1dcd60001d0ed208edce514c2d0a866063550c64d6c90be99d01561ac5aa7e82b8610b7e273d37d
+          in: path
+          name: certId
+          required: true
+          schema:
+            type: string
+        - description: Use p query parameter to say which page you want returned. Send -1 to return all items. A data plane whose Gateways are split between pages is listed on each of them.
+          example: 1
+          in: query
+          name: p
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                cert_id: "5e9d9544a1dcd60001d0ed208edce514c2d0a866063550c64d6c90be99d01561ac5aa7e82b8610b7e273d37d"
+                pages: 1
+                last_updated: "2026-10-19T10:05:00Z"
+                gateways_not_reporting: 1
+                gateways_using_config: 2
+                gateways_using_apis: 1
+                data_planes:
+                  - type: mdcb
+                    name: eu-west
+                    gateways:
+                      - node_id: "solo-6b3c4f8e-5b1d-4d1e-9a55-2c8f0d8e1f00"
+                        hostname: gw-eu-1
+                        reported_at: "2026-10-19T10:05:00Z"
+                        gateway_config:
+                          - security.certificates.upstream
+                        api_ids:
+                          - "663a4ed9b6be920001b191ae"
+                  - type: direct
+                    name: ""
+                    gateways:
+                      - node_id: "5e9d9544a1dcd60001d0ed20"
+                        hostname: gw-local-1
+                        reported_at: "2026-10-19T10:05:30Z"
+                        gateway_config:
+                          - http_server_options.ssl_certificates
+                        api_ids: []
+              schema:
+                $ref: '#/components/schemas/CertificateGateways'
+          description: Gateways listed
+        "404":
+          content:
+            application/json:
+              example:
+                Message: Certificate not found or access denied
+                Meta: null
+                Status: Error
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+          description: The certificate doesn't exist or doesn't belong to your organisation.
+        "403":
+          content:
+            application/json:
+              example:
+                Message: Not authorised - You do not have permission, please contact your administrator
+                Meta: null
+                Status: Error
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+          description: Not authorised to read certificates.
+      summary: List the Gateways that use a certificate
       tags:
         - Certificates
   /api/certs/{certId}:
@@ -6648,9 +6836,21 @@ paths:
       - Certificates
   /api/certs/dependencies/{certId}:
     delete:
-      description: This endpoint will remove the certificates from any APIs that contains
-        it as an upstream certificates or as a client certificate. It will also remove
-        any key that uses this certificate.
+      description: Deletes any key that uses the certificate, then removes the certificate
+        from every API or proxy definition and Template that references it, whether or not that use is enabled or
+        the API is active. It is removed from client mTLS, custom domain, upstream
+        mTLS, request signing, pinned public keys and token exchange settings. A
+        domain's only pinned key, and the certId of an enabled `private_key_jwt` token
+        exchange, are replaced by `no-certificate-assigned` instead of being left
+        empty, so the pin keeps failing and the Gateway still loads the API. In every
+        fragment of the organisation, used or not, a value equal to the certificate
+        ID is replaced by `no-certificate-assigned`, and the APIs using a changed
+        fragment are re-saved; a change that would leave an API or template using
+        the fragment invalid is not made. Every OAS template of the organisation is
+        cleaned by the same rules as an API, and a change that would leave a template
+        invalid is not made. Fragments and templates are cleaned before the APIs. If some APIs,
+        fragments or templates cannot be cleaned, the others still are and the response
+        is a 500 naming them; calling the endpoint again retries them.
       operationId: deleteCertificateDependencies
       parameters:
       - description: ID of the certificate you want to delete dependencies for.
@@ -6671,6 +6871,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
           description: Dependencies deleted.
+        "400":
+          content:
+            application/json:
+              example:
+                Message: Attempted access to non-owned certificate
+                Meta: null
+                Status: Error
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+          description: The certificate does not belong to your Organisation.
         "401":
           content:
             application/json:
@@ -6691,6 +6901,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
           description: Forbidden
+        "500":
+          content:
+            application/json:
+              example:
+                Message: Failed to retrieve APIs
+                Meta: null
+                Status: Error
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+          description: The APIs could not be read, so none were changed, though keys
+            using the certificate may already be deleted and fragments and templates
+            cleaned; any that could not be cleaned are named after the message. Or some
+            APIs, fragments or templates could not be cleaned; the message names up to
+            ten of each and counts the rest, and the others were cleaned.
       summary: Delete Certificate dependencies.
       tags:
       - Certificates
@@ -8607,7 +8831,9 @@ paths:
                 Status: Error
               schema:
                 $ref: '#/components/schemas/ApiResponse'
-          description: Returned when the policy body fails validation.
+          description: Returned when the policy body fails validation, for example
+            when the policy name is missing or empty, or already used by another
+            policy.
         "401":
           content:
             application/json:
@@ -8897,7 +9123,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponse'
           description: Returned when you send an invalid ID or when the policy body
-            fails validation.
+            fails validation, for example when the policy name is missing or
+            empty, or already used by another policy.
         "401":
           content:
             application/json:
@@ -11511,9 +11738,12 @@ paths:
     post:
       summary: Create a client IdP.
       description: >
-        Create a new client IdP. `name` and `jwks_uri` are required.
-        `issuer` is optional. If `client_idp_id` is not supplied it defaults to the record's internal ID hex.
+        Create a new client IdP. `name`, `issuer` and `jwks_uri` are required; the Dashboard
+        option `allow_unsafe_idp_missing_issuer` makes `issuer` optional. `issuer` is trimmed
+        of surrounding whitespace, and a blank one counts as missing.
+        If `client_idp_id` is not supplied it defaults to the record's internal ID hex.
         `org_id` is set server-side from the session and cannot be overridden.
+        Every key of `api_mappings` must be the `api_id` of an API in the caller's organisation.
       operationId: createClientIdP
       tags:
         - Client IdPs
@@ -11540,7 +11770,10 @@ paths:
                 Message: client idp created
                 Meta: "6644b38535715ec496cbef3d"
         "400":
-          description: Validation failed — `name` or `jwks_uri` missing, or invalid body.
+          description: >
+            Validation failed — `name` or `jwks_uri` missing, `issuer` missing or blank (unless
+            `allow_unsafe_idp_missing_issuer` is enabled), invalid body, or `api_mappings`
+            references an API that is not in the caller's organisation.
           content:
             application/json:
               schema:
@@ -11605,7 +11838,14 @@ paths:
     put:
       summary: Replace a client IdP.
       description: >
-        Full replacement of an existing client IdP. `name` and `jwks_uri` are required.
+        Full replacement of an existing client IdP. `name`, `issuer` and `jwks_uri` are required,
+        also when the stored client IdP has no issuer; the Dashboard option
+        `allow_unsafe_idp_missing_issuer` makes `issuer` optional. `issuer` is trimmed of
+        surrounding whitespace, and a blank one counts as missing.
+        Mappings sent unchanged are kept as stored, even when their API no longer exists, and
+        mappings or scopes left out are removed. A new mapping, or a new or reassigned scope in
+        an existing one, must be for an API in the caller's organisation; otherwise the whole
+        request is rejected and nothing is stored.
         `client_idp_id` is preserved when absent from the request body but can be changed
         when explicitly provided (mirroring policy `id` behaviour).
         `_id` and `org_id` are always preserved from the stored document.
@@ -11625,6 +11865,11 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ClientIdPRequest'
+            example:
+              name: "My OIDC Provider"
+              issuer: "https://idp.example.com"
+              jwks_uri: "https://idp.example.com/.well-known/jwks.json"
+              api_mappings: {}
       responses:
         "200":
           description: Client IdP updated.
@@ -11633,7 +11878,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ClientIdP'
         "400":
-          description: Validation failed — `name` or `jwks_uri` missing, or invalid body.
+          description: >
+            Validation failed — `name` or `jwks_uri` missing, `issuer` missing or blank (unless
+            `allow_unsafe_idp_missing_issuer` is enabled), invalid body, or a new or changed entry
+            of `api_mappings` references an API that is not in the caller's organisation.
         "401":
           description: Unauthorized.
         "403":
@@ -11686,6 +11934,8 @@ paths:
         absent-key-untouched rules hold inside `scope_to_policy` as they do at the `api_id` level.
         The whole merge is one atomic document write, emitting exactly one
         `NoticeClientIdPChanged` notification regardless of how many keys are touched.
+        A mapping the patch adds, and a scope it adds or reassigns, must be for an API in the
+        caller's organisation; otherwise the whole patch is rejected. Removals are always allowed.
 
 
         Remove an entire API mapping (null at the `api_id` level):
@@ -11740,7 +11990,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ClientIdP'
         "400":
-          description: Invalid body.
+          description: Invalid body, or the patch adds or changes a mapping for an API that is not in the caller's organisation.
         "401":
           description: Unauthorized.
         "403":
@@ -11787,7 +12037,10 @@ paths:
           description: Internal server error.
     put:
       summary: Upsert an API mapping.
-      description: Creates or replaces the scope mapping for the given API within the client IdP.
+      description: >
+        Creates or replaces the scope mapping for the given API within the client IdP.
+        The API must be in the caller's organisation, unless the request only removes scopes
+        from a mapping that is already stored.
       operationId: upsertClientIdPMapping
       tags:
         - Client IdPs
@@ -11822,7 +12075,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ClientIdP'
         "400":
-          description: Invalid body.
+          description: Invalid body, or the API is not in the caller's organisation.
         "401":
           description: Unauthorized.
         "403":
@@ -13495,6 +13748,23 @@ components:
         Status:
           type: string
       type: object
+    ApiSaveResponse:
+      description: |-
+        Success response of an MCP Proxy save. `Warnings` lists problems found while
+        saving that did not block the save, such as an upstream tool list that could not
+        be fetched to check tool overrides, or an override whose `source.toolName` is not
+        in the upstream tool list, or settings that name an upstream tool an override renamed
+        away, or a name another override now exposes for a different upstream tool
+        (`middleware.mcpTools` entries, and policy MCP access rules or rate limits for this
+        API). It is omitted when there are none.
+      allOf:
+      - $ref: '#/components/schemas/ApiResponse'
+      - type: object
+        properties:
+          Warnings:
+            type: array
+            items:
+              type: string
     APIsUsingCertificate:
       type: object
       properties:
@@ -13506,12 +13776,100 @@ components:
             $ref: '#/components/schemas/APIUsageSummary'
         pages:
           type: integer
+        active_apis:
+          type: integer
+          description: Number of APIs with at least one active use of the certificate, across all pages. Not affected by any filter.
+        referencing_only:
+          type: integer
+          description: Number of APIs that reference the certificate with no active use, across all pages. Not affected by any filter.
+        inaccessible_apis:
+          type: integer
+          description: Number of APIs that reference the certificate but that API ownership hides from the user. These APIs are not listed in `apis` or counted in `active_apis`, `referencing_only` or `total_count`. Always 0 for an admin user or with API ownership disabled. Not affected by paging or any filter.
+        total_count:
+          type: integer
+          description: Number of APIs left after `active_only`, `category` and `tags`, across all pages.
+    CertificateGateways:
+      type: object
+      properties:
+        cert_id:
+          type: string
+        pages:
+          type: integer
+        last_updated:
+          description: The oldest report time among the listed Gateways, across all pages, or null when no Gateway is listed.
+          format: date-time
+          nullable: true
+          type: string
+        gateways_not_reporting:
+          description: The number of connected Gateways, in your organisation for MDCB, on a version that doesn't report the certificates it uses.
+          type: integer
+        gateways_using_config:
+          description: Number of listed Gateways that use the certificate in their own configuration, across all pages.
+          type: integer
+        gateways_using_apis:
+          description: Number of listed Gateways that use the certificate through an API, across all pages.
+          type: integer
+        data_planes:
+          type: array
+          items:
+            $ref: '#/components/schemas/CertificateDataPlane'
+    CertificateDataPlane:
+      type: object
+      properties:
+        type:
+          description: '`mdcb` for a data plane, or `direct` for the Gateways connected directly to the Dashboard.'
+          enum:
+            - mdcb
+            - direct
+          type: string
+        name:
+          description: The data plane's `slave_options.group_id`. Empty for the Gateways connected directly to the Dashboard.
+          type: string
+        gateways:
+          type: array
+          items:
+            $ref: '#/components/schemas/CertificateGateway'
+    CertificateGateway:
+      type: object
+      properties:
+        node_id:
+          type: string
+        hostname:
+          description: Hostnames aren't unique, so use node_id to tell Gateways apart.
+          type: string
+        reported_at:
+          description: When the Gateway last reported the certificates it uses, or last confirmed that they are unchanged. Gateways connected directly to the Dashboard confirm it with every heartbeat once their latest report has arrived, and Data Plane Gateways with every report to MDCB.
+          format: date-time
+          type: string
+        gateway_config:
+          description: |-
+            The Gateway configuration settings that use the certificate. One of `http_server_options.ssl_certificates`, `http_server_options.certificates`, `security.certificates.upstream`, `security.certificates.apis`, `security.certificates.control_api`, `security.pinned_public_keys` or `external_services.<service>.mtls`.
+          type: array
+          items:
+            type: string
+        api_ids:
+          description: The IDs of the loaded APIs that use the certificate, whatever your API permissions.
+          type: array
+          items:
+            type: string
     CertUsageType:
       type: string
       enum:
         - client
         - upstream
         - server
+        - pinned
+        - request_signing
+        - token_exchange
+        - upstream_oauth
+    CertificateUse:
+      type: object
+      properties:
+        type:
+          $ref: '#/components/schemas/CertUsageType'
+        active:
+          type: boolean
+          description: True only when the API is active, the use is switched on and its current settings use the certificate.
     TykApiType:
       type: string
       enum:
@@ -13532,10 +13890,32 @@ components:
           type: string
         usage_type:
           type: array
+          description: Every way the API references the certificate, whether the use is active or not.
           items:
             $ref: '#/components/schemas/CertUsageType'
         tyk_api_type:
           $ref: '#/components/schemas/TykApiType'
+        active:
+          type: boolean
+          description: Whether the API is active.
+        uses:
+          type: array
+          description: One entry per way the API references the certificate, with whether that use is active.
+          items:
+            $ref: '#/components/schemas/CertificateUse'
+        categories:
+          type: array
+          description: The API's categories, including any written as `#category` in a legacy API name.
+          items:
+            type: string
+        tags:
+          type: array
+          description: The API's gateway segment tags.
+          items:
+            type: string
+        tags_disabled:
+          type: boolean
+          description: Whether segment tagging is switched off for the API. Segmented Gateways load the API only while it is on. For Tyk OAS this is the opposite of `server.gatewayTags.enabled`, and true when `gatewayTags` is missing. For Tyk Classic it is the API definition's `tags_disabled`.
     ApiStatusMessage:
       properties:
         message:
@@ -13947,7 +14327,7 @@ components:
     TagCount:
       properties:
         count:
-          description: number of assets carrying the tag
+          description: number of assets carrying the tag, or of APIs for `/api/apis/tags`
           example: 12
           type: integer
         name:
@@ -15988,6 +16368,8 @@ components:
           type: number
         throttle_retry_limit:
           type: integer
+      required:
+      - name
       type: object
     PolicyList:
       items:
@@ -16459,10 +16841,10 @@ components:
           type: string
         variables:
           additionalProperties:
-            $ref: '#/components/schemas/ServerVariable'
+            $ref: '#/components/schemas/Openapi3ServerVariable'
           type: object
       type: object
-    ServerVariable:
+    Openapi3ServerVariable:
       properties:
         default:
           type: string
@@ -17937,6 +18319,10 @@ components:
 
     ClientIdPRequest:
       type: object
+      description: >
+        Request body for creating (`POST /api/clientidps`) and replacing
+        (`PUT /api/clientidps/{id}`) a client IdP. `issuer` is not listed as required because
+        a Dashboard option makes it optional; see its description.
       required:
         - name
         - jwks_uri
@@ -17951,7 +18337,14 @@ components:
           description: Human-readable name. Required.
         issuer:
           type: string
-          description: Issuer URL. Optional — used as a selection hint downstream; an empty value is accepted.
+          description: >
+            Issuer URL; the gateway only accepts tokens whose `iss` claim equals it. Leading and
+            trailing whitespace is removed, and a value that is empty after trimming counts as
+            missing. Required on create and on replace, also when the stored client IdP has no
+            issuer, unless the Dashboard option `allow_unsafe_idp_missing_issuer` (default
+            `false`) is enabled; a missing issuer is otherwise rejected with `400`. The gateway
+            ignores a client IdP without an issuer unless its own option of the same name is
+            enabled.
         jwks_uri:
           type: string
           description: JWKS endpoint URL. Required — this is the IdP's signing-key source with no discovery fallback.
@@ -17962,7 +18355,9 @@ components:
             the gateway falls back to the `scope` claim.
         api_mappings:
           type: object
-          description: Map of api_id → `ScopeMapping`. Defaults to an empty map if not provided.
+          description: >
+            Map of api_id → `ScopeMapping`. Defaults to an empty map if not provided.
+            New and changed entries must reference APIs in the caller's organisation.
           additionalProperties:
             $ref: '#/components/schemas/ScopeMapping'
           example:
