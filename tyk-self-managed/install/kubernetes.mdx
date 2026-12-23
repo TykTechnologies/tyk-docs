@@ -670,3 +670,49 @@ Check [Tyk Gateway Sharding](/api-management/api-sharding#what-is-api-sharding-)
 ## Next Steps
 
 Before you go to production, follow [Planning for Production](/planning-for-production). It covers the secrets to replace and the other settings to change.
+
+
+## Kubernetes Ingress controller ownership and HTTP/2 support for self-managed and Hybrid deployments
+
+## Overview
+
+When running the Tyk Gateway on Kubernetes, an Ingress controller is a common way to expose Gateways to clients. This section clarifies which components Tyk provides and which you manage, and describes the effect of HTTP/2 settings at the ingress layer on the Gateway and on Hybrid control-plane connectivity.
+
+## Ingress controller ownership
+
+Tyk Helm charts, Gateway images, and MDCB images do not bundle, install, or manage an NGINX (or any other) Ingress controller.
+
+- The Tyk charts can render a Kubernetes `Ingress` resource when `ingress.enabled` is set to `true`, described by `ingress.className`, `ingress.annotations`, `ingress.hosts`, and `ingress.tls`.
+- The Ingress resource only defines routing rules. You must supply and manage the Ingress controller itself, including its version, configuration, and upgrades.
+- Any NGINX version you observe in your cluster, for example via `kubectl get pods -n kube-system | grep ingress`, belongs to the controller you installed, not to Tyk.
+
+As a result, security patches and version upgrades for the ingress layer are handled by your platform team, independently of Tyk Gateway, Dashboard, MDCB, and chart releases. Tyk does not require a specific ingress controller version. Review the controller's own release notes before upgrading, since newer releases can change default settings or annotation behaviour that affect how traffic reaches your Gateways.
+
+## HTTP/2 at the ingress layer
+
+HTTP/2 support in Tyk Gateway is controlled at the Gateway level by `http_server_options.enable_http2` (client-facing listener) and `proxy_enable_http2` (outbound connections to upstream APIs).
+
+Disabling HTTP/2 on the ingress layer is generally safe: HTTP/1.1 clients continue to be served as before. Check the following before disabling HTTP/2 in front of Tyk Gateways:
+
+- gRPC: gRPC proxying requires HTTP/2. Any gRPC services proxied through Tyk behind the ingress will stop working if HTTP/2 is disabled at the ingress layer.
+- Non-gRPC REST APIs: no functional impact; clients negotiate HTTP/1.1.
+- Ingress-specific behaviour: annotations and default settings differ between controller versions, so verify the change on a non-production cluster and test a few API calls afterwards.
+
+## Hybrid control-plane connectivity
+
+The control-plane link between self-managed Hybrid Gateways and Tyk Cloud does not use HTTP/2 and does not traverse your Ingress controller.
+
+- The Gateways connect outbound to the MDCB endpoint over a dedicated TCP/TLS RPC connection, configured with `slave_options` (`connection_string`, `use_ssl`, `rpc_key`, `api_key`, `group_id`). In Tyk Cloud the connection string targets port 443; in self-managed MDCB deployments the RPC listener defaults to port 9091.
+- Because the connection is initiated from the Gateways, no inbound firewall rules are required, and API definitions, policies, keys, and certificates continue to synchronise regardless of HTTP/2 settings at the ingress layer.
+- Changing or upgrading the ingress controller has no effect on this synchronisation path.
+
+## Verification
+
+1. Confirm which Ingress controller and version is installed in your cluster.
+2. If you disable HTTP/2 at the ingress, verify the Gateway configuration (or Helm values) for `http_server_options.enable_http2` and `proxy_enable_http2`.
+3. Send test requests to a REST API and, if applicable, to a gRPC API to confirm expected behaviour.
+4. Confirm the Gateway health endpoint reports the MDCB connection as healthy when using Hybrid mode.
+
+## Applies To
+
+Self-managed Tyk on Kubernetes (OSS, Self-Managed, and Hybrid data plane charts) and Tyk Cloud Hybrid deployments.
