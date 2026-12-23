@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // PR check: every image in a covered folder must have a manifest entry, and
 // every manifest entry must point to an image that exists. With --base, every
-// image that the branch adds under img/, in any folder, must have an entry too.
+// image that the branch adds or changes under img/, in any folder, must have an
+// entry too.
 //
 //   node scripts/check-manifest.mjs [--base origin/main]
 import { execFileSync } from 'node:child_process';
@@ -91,11 +92,16 @@ if (baseIdx !== -1) {
   if (!base) {
     errors.push('--base needs a git ref, for example origin/main');
   } else {
-    const added = execFileSync('git', ['diff', '--name-only', '--diff-filter=A', `${base}...HEAD`, '--', 'img'], { cwd: root, encoding: 'utf8' })
-      .split('\n')
-      .filter((f) => /\.(png|jpe?g|gif|webp)$/i.test(f));
-    for (const rel of added) {
-      if (!listed.has(rel) && !errors.includes(`${rel}: not in screenshots/manifest.yaml`)) errors.push(`${rel}: added by this branch but not in screenshots/manifest.yaml`);
+    // --no-renames reports a renamed image as added.
+    const diff = execFileSync('git', ['diff', '--name-status', '--no-renames', '--diff-filter=AM', `${base}...HEAD`, '--', 'img'], { cwd: root, encoding: 'utf8' });
+    for (const line of diff.split('\n')) {
+      const [status, rel] = line.split('\t');
+      if (!/\.(png|jpe?g|gif|webp)$/i.test(rel ?? '') || listed.has(rel) || errors.includes(`${rel}: not in screenshots/manifest.yaml`)) continue;
+      errors.push(
+        status === 'A'
+          ? `${rel}: added by this branch but not in screenshots/manifest.yaml`
+          : `${rel}: changed by this branch but not in screenshots/manifest.yaml. Older docs versions link to this file, so restore it and add a new image instead`,
+      );
     }
   }
 }
