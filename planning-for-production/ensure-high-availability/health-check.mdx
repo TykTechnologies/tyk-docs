@@ -118,19 +118,22 @@ This endpoint returns `200 OK` while the Tyk Dashboard process runs. The body al
 | Field | Description |
 |-------|-------------|
 | `status` | Always `ok`. |
-| `migration_status` | `running` while the upgrade steps run on this node, or while this node waits for another node to finish them. `succeeded` when every step is done. `failed` when a step failed. `unknown` when the node cannot read the status in time. |
+| `migration_status` | `running` while the upgrade steps run on this node, or while this node waits for another node to finish them. `succeeded` when every step is done. `failed` when a step failed. `unknown` when the node cannot read the status, because the read failed or did not answer in time. It clears at the next successful read. |
 | `migration_ran_on` | `this_startup` when at least one step ran during this start, on this node or on the node that it waited for. `previous_startup` when every step was already done and none ran. Present only when `migration_status` is `succeeded` or `failed`. A failure always shows `this_startup`, because a failed step runs again at the next start. |
 
-The endpoint answers `200 OK` in every migration state. The Tyk Dashboard Helm chart restarts a pod when `/hello` does not answer about 14 seconds after the start. If the endpoint failed during the migration, Kubernetes would restart the node, and the migration would start again.
+Once the node serves requests, the endpoint answers `200 OK` in every migration state, so an orchestrator does not restart the node because of the migration.
 
 <Note>
 **Known limitation**
+
+The node that runs the upgrade steps runs them before it starts to serve requests, so its `/hello` does not answer until they end. The Tyk Dashboard Helm chart restarts a pod when `/hello` does not answer about 14 seconds after the start. If the steps take longer than that, Kubernetes stops the node and the steps start again. You then see the pod restart repeatedly, and the other nodes can show `running`. The chart has no value for this probe, so to allow more time, patch the `livenessProbe` of the Tyk Dashboard Deployment.
 
 A load balancer or orchestrator continues to send requests to a node whose migration did not succeed. To know the state of the migration, read the body of `/hello`, the Tyk Dashboard log, or the [`tyk.dashboard.migration.status`](/api-management/metrics/default-metrics#self-health) metric.
 </Note>
 
 - A `failed` status stays until the next start of that node. Restart the node to run the failed step again.
-- Each node reports its own status. Two nodes can show different statuses for a short time.
+- Each node reports its own status, so two nodes can show different statuses. A node that shows `failed` keeps it until it restarts, even if another node completes the steps later.
+- A node that waited for another node compares times from both clocks to set `migration_ran_on`. If the clocks differ by some seconds, the value can be wrong. Keep the clocks of the nodes synchronized.
 - The Tyk Dashboard log has one line each time the status changes, with the previous and the new status. A `failed` or `unknown` status is logged as a warning. The log does not repeat a status that did not change.
 - The body never contains error messages or the names of the steps. Look in the Tyk Dashboard log for the cause of a failure.
 - Versions of Tyk Dashboard before this release return only `{"status": "ok"}`.
