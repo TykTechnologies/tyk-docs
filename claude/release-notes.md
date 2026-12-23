@@ -20,9 +20,10 @@ A release note tells the user what changed. The topic page tells the user how to
 - Put each change only in the release note of the component that ships it. Do not add a change to another component's note because that component has a small supporting change, or because the ticket lists it.
 - Include only facts that apply to the component. For example, Go plugins are a Tyk Gateway concern, so do not mention them in a Tyk Dashboard release note. The Developer Portal integrates with Tyk Dashboard, so do not mention it in a Tyk Gateway release note.
 - For a feature that spans components, describe each component's own part in its note, for example the API Designer UI in Tyk Dashboard and the configuration field in Tyk Gateway.
-- Do not name the component in its own release note, in titles or in body text. Write "This release adds ...", not "Tyk Pump 1.15.0 adds ...".
+- Do not name the component, the release version or the release branch in its own release note, in titles or in body text. Write "This release adds ...", not "Tyk Pump 1.15.0 adds ..." or "In 5.13.x (LTS branch), ...". The release note gives this context.
 - When the same change ships in several components, use the same wording in each note. Change only the component name and the configuration path.
 - When the same fix ships in an LTS patch and in a new minor release, use the same wording in both notes.
+- When you change the wording of a shared entry, make the same change in each note that has it and in the configuration reference of each version. Change only the facts that differ, such as a default value.
 - Use only the sections that the component's existing release notes use. For example, do not add a Dependencies section to a Developer Portal release note.
 - Make Highlights, Breaking Changes, Deprecations and the changelog agree. Each feature or deprecation in Highlights must have a changelog entry. If the changelog deprecates an option, add it to Deprecations.
 - Do not recommend a specific older version. Do not promise a future fix. The standing guidance is to use the latest version.
@@ -33,6 +34,7 @@ A release note tells the user what changed. The topic page tells the user how to
 - Do not open Highlights with a summary paragraph when the section has highlight entries.
 - Highlights are the most important changes, not a summary of the changelog. Put the most important feature first.
 - Give each highlighted feature a bold heading that names the user-facing capability, one or two sentences, and a link to the feature page.
+- In Highlights, state the effect on the user. Do not give configuration options or their defaults. Link to the changelog entry that gives them.
 - Do not list routine items in Highlights, such as Go version updates, CVE fixes, dependency updates or minor fixes. Put them in the changelog.
 - For a patch release, write a short summary and call out only items the user must act on. Do not list each fix.
 - For a release that only fixes CVEs, write: "This is a security patch release. It contains no functional or behavioral changes; it addresses several CVEs identified in dependent libraries."
@@ -53,14 +55,16 @@ A release note tells the user what changed. The topic page tells the user how to
   - Do: "Fixed Incorrect X-RateLimit-Reset Timestamp"
   - Don't: "Fix route priority logic for ValidateRequest middleware"
 - Use "Resolved CVEs" as the title of the security fixes accordion.
+- Put a change whose ticket has a security label under Security Fixes, even when it also changes behavior.
 - Put a bug fix under Fixed, even when the work is large. Put a new option or an enhancement under Added, even when it solves a reported problem.
 - Do not add a Fixed entry for a bug in a feature that is new in the same release, because users never had the bug.
 - In a Fixed entry, start with the symptom that the user saw and the condition, for example "Fixed an issue where <symptom> could occur when <condition>." Then, in a new paragraph, describe the corrected behavior. Do not describe the code change.
+- For a UI fix, name the page in bold, for example **Monitoring > Activity by API**, and describe what the user saw, such as a blank page. Make the title name the UI area too, for example the API Test & Debug interface. Do not describe the API error behind the symptom.
 - If the fix resolves a regression, state the version that introduced it.
 - Do not use "now" for a new feature, because there was no previous behavior. Use "now" only when existing behavior changes.
 - When an Added entry extends an existing feature, first state the existing behavior. Then describe the change and its effect.
 - State backward compatibility in concrete terms, for example "There is no change in behavior for existing Sessions."
-- Merge related changes into one entry. Remove an entry that another entry already implies. Keep all the ticket IDs in the comment of the merged entry.
+- Merge related changes into one entry, for example a side effect of a new option on a related feature. Remove an entry that another entry already implies. In one entry, do not repeat in a later paragraph what an earlier paragraph says. Keep all the ticket IDs in the comment of the merged entry.
 - Order entries by importance. Put major features first.
 - Write full sentences in entry bodies, for example "We have added ...". Do not write a single bullet fragment.
 

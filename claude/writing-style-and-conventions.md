@@ -71,8 +71,10 @@ Apply these rules to all content in this repository.
 - Capitalize Developer Portal concepts: Live Portal, Admin Portal, API Owner, API Consumer, Provider, Catalog, Developer App, Organisation. The Developer Portal uses Products and Plans. Do not write "Policies" for Developer Portal objects.
 - Write "MCP Proxy" and "MCP Proxy definition". Do not write "MCP API" or "MCP Proxy API". MCP Gateway is a capability of Tyk Gateway, not a separate component.
 - Give a new concept one name, define it once, and use that name everywhere, including headings and other component pages. Two names for one concept make the reader think there are two things.
-- Use the feature name that the docs and the UI use in the target version. Do not use a ticket title, a code name or the name of a later version.
+- Use the feature name that the docs, the UI and the configuration fields use in the target version. For example, if the field is `ProviderConstraints`, write "constraint", not "restriction". Do not use a ticket title, a code name or the name of a later version.
 - Write UI labels exactly as they appear in the UI, in bold. Write literal values exactly, in backticks.
+- Do not name an endpoint after its middleware. Write "an endpoint with Allow list middleware", not "an Allow list endpoint".
+- Write "child API" for each version of a versioned API. Do not write "version API".
 - Write HTTP status codes with the prefix and the reason phrase, for example `HTTP 404 Not Found`.
 
 ### API and Component Names
@@ -116,6 +118,7 @@ Apply these rules to all content in this repository.
 - Do not use time-relative phrases such as "at the time of writing" or "currently". State the versions.
 - Do not speculate about future versions, unreleased features or internal plans.
 - Do not repeat a fact that the page, a table or a linked page already gives.
+- Do not use "the" for a thing that the text has not introduced, such as "the email domain restriction" or "the previous TLS behavior". Name the setting or state the behavior, because the reader does not have the ticket.
 - Write "existing" or "previous" for the earlier of two supported options. Write "legacy" only for a deprecated option.
 
 ### Lists
