@@ -32,7 +32,7 @@ Each pull request to `main` must have one version label before it merges.
 - Do not delete or rename files in `img/`. Older docs versions link to `/img/...` on this branch. Add a new file instead.
 - Playwright scripts in [`screenshots/`](screenshots/README.md) make the product screenshots for the Dashboard, Developer Portal, AI Studio, and Tyk Cloud. [`screenshots/manifest.yaml`](screenshots/manifest.yaml) lists each image.
 - Do not edit an image that has `source: auto` in the manifest. Change its script. The next refresh replaces manual edits.
-- Each image in a folder that the manifest check covers must have a manifest entry. Use `source: manual` for third-party screens and `source: diagram` for diagrams.
+- Each image that you add or change under `img/` must have a manifest entry. Use `source: manual` for third-party screens and `source: diagram` for diagrams.
 - Commit only images that `npm run capture` (or `capture:<product>`) makes. These commands run in the Playwright container, so fonts render the same everywhere.
 - Show the full screen (header and sidebar) and highlight the element that the step refers to. Use only sample data (`example.com`). Do not show real names, IDs, keys, or credentials.
 - Add one image for each screen that the reader must find or complete. Do not add an image for a step that the text already names, such as one button or menu item.
