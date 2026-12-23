@@ -132,7 +132,7 @@ Stop the forwarder with `docker rm -f portal-fwd`.
 
 The workflow takes only `auto` images. List `manual` and `diagram` images too, so that the manifest shows every image in a covered folder.
 
-The `check-manifest` job fails a PR that adds an image to a covered folder without a manifest entry.
+The `check-manifest` job fails a PR that adds or changes an image without a manifest entry, in any folder under `img/`. If you need to update an image that has no entry, add a new image with an entry instead. Older docs versions link to the old file. It also fails when an image in a covered folder has no entry. Other images in `img/` are not checked.
 
 ## Secrets for CI
 
