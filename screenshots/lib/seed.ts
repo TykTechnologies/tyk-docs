@@ -396,6 +396,53 @@ export async function ensureNumberConversionApi(key: string) {
   if (res.Status !== 'OK') throw new Error('Cannot create the NumberConversion API: ' + JSON.stringify(res));
 }
 
+// A Tyk OAS API that uses JWT Auth with claim validation, for the JWT spec.
+// It has no Policy fields, so the blocking rules decide access (claims-only mode).
+export const hooliJwtApi = { name: 'Hooli JWT API', id: 'hooli-jwt' };
+
+const hooliJwtOas = {
+  openapi: '3.0.3',
+  info: { title: hooliJwtApi.name, version: '1.0.0' },
+  servers: [{ url: 'http://example.com/hooli-jwt/' }],
+  paths: { '/anything': { get: { operationId: 'anythingget', ...ok('Echo the request') } } },
+  components: { securitySchemes: { jwt: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } } },
+  security: [{ jwt: [] }],
+  'x-tyk-api-gateway': {
+    info: { id: hooliJwtApi.id, name: hooliJwtApi.name, state: { active: true } },
+    upstream: { url: httpbin },
+    server: {
+      listenPath: { value: '/hooli-jwt/', strip: true },
+      authentication: {
+        enabled: true,
+        securitySchemes: {
+          jwt: {
+            enabled: true,
+            header: { enabled: true, name: 'Authorization' },
+            signingMethod: 'hmac',
+            source: Buffer.from('docs-screenshots-secret').toString('base64'),
+            allowedIssuers: ['https://idp.example.com'],
+            allowedAudiences: ['payments-api'],
+            customClaimValidation: {
+              tenant_id: { type: 'exact_match', allowedValues: ['acme'] },
+              scopes: { type: 'contains', allowedValues: ['read:orders'] },
+              'account.tier': { type: 'exact_match', allowedValues: [2, 3] },
+              customer_id: { type: 'required' },
+              email_verified: { type: 'exact_match', allowedValues: [true], nonBlocking: true },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+export async function ensureHooliJwtApi(key: string) {
+  const apis = ((await api(key, '/apis?p=-1')).apis ?? []) as any[];
+  if (apis.some((a) => a.api_definition?.name === hooliJwtOas.info.title)) return;
+  const res = await api(key, '/apis/oas', 'POST', hooliJwtOas);
+  if (res.Status !== 'OK') throw new Error(`Cannot create ${hooliJwtOas.info.title}: ` + JSON.stringify(res));
+}
+
 export async function seedDashboard() {
   await ensureOrg();
   await ensureUser({ ...docsUser, admin: true });
@@ -408,4 +455,5 @@ export async function seedDashboard() {
   await ensureGlobexUserGroups(key);
   await ensureNumberConversionApi(key);
   await ensureHooliApis(key, await ensureHooliCert(key));
+  await ensureHooliJwtApi(key);
 }
