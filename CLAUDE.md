@@ -12,6 +12,10 @@ The rules are split into three areas. Read all of them before making non-trivial
 - Writing style rules (product names, language, lists, headings, API definition types, structure, dollar signs, diagrams)
 - The STE100 Simplified Technical English style check
 
+## Configuration Reference Entries
+
+[`claude/config-reference-style.md`](claude/config-reference-style.md) defines how to write each entry in the generated configuration references (Gateway, Dashboard, Pump, MDCB, TIB). These entries come from Go doc-comments in the component repositories. Read it before you write or review a config doc-comment, or a page that refers to a config field.
+
 ## Release Notes
 
 [`claude/release-notes.md`](claude/release-notes.md) covers the conventions for release notes, such as the Docker image digests in the **Downloads** section. Read it before you add or update a release note.
