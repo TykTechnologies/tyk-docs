@@ -260,6 +260,53 @@ The legacy behavior is maintained for existing Tyk users who require this method
   In Tyk 5.12, the option to use only the token to authenticate has been placed behind the Gateway configuration option `allow_unsafe_dynamic_mtls_token`.
 </Note>
 
+#### Use Separate Domains for mTLS APIs and Public APIs
+
+<Tip>
+An API that uses client certificates can share a domain with keyless or other public APIs. A web browser can then show a certificate selection dialog for every API on that domain. To stop the dialog on your public APIs, give them a different [custom domain](/api-management/implement-tls#configure-server-certificates-for-api-custom-domains) from your mTLS APIs. Custom domains require `enable_custom_domains` in the Tyk Gateway configuration.
+</Tip>
+
+Tyk Gateway decides whether to ask the client for a certificate during the TLS handshake. At that point, it knows only the hostname that the client sends in the SNI extension. It does not know which API the request is for. So Tyk makes the decision for each custom domain on a listen port:
+
+- If the domain has only APIs that do not use client certificates, Tyk does not ask for a certificate.
+- If every API on the domain uses a [static allow list](#using-a-static-client-certificate-allow-list), Tyk requires a certificate. The handshake fails without one. The default Tyk Gateway settings change this, as described below.
+- In all other cases, Tyk asks for a certificate, but the certificate is optional in the handshake. Tyk checks it at the HTTP level. This applies to domains that mix static allow list APIs with APIs that do not use client certificates, and to domains with [Certificate Auth](/api-management/authentication/certificate-auth) APIs and no static allow list APIs.
+- If a domain has both static allow list APIs and Certificate Auth APIs, the result depends on the order in which Tyk loads the APIs. Do not put these two types of API on the same domain.
+
+When the certificate is optional, a request to a static allow list API without a certificate gets `HTTP 403` with the error `Client TLS certificate is required`.
+
+APIs that have no custom domain share one domain. Tyk also uses their settings for a hostname that does not match the custom domain of an API.
+
+For example, put the mTLS APIs on `mtls.example.com`:
+
+```yaml
+  server:
+    customDomain:
+      enabled: true
+      name: mtls.example.com
+    clientCertificates:
+      enabled: true
+      allowlist:
+        - client-ca-cert-id
+```
+
+Put the public APIs on `api.example.com`:
+
+```yaml
+  server:
+    customDomain:
+      enabled: true
+      name: api.example.com
+```
+
+If using Tyk Classic, set `domain` on each API.
+
+Some Tyk Gateway settings change this behavior:
+
+- By default, the [Tyk Gateway API](/planning-for-production#change-your-control-port) uses the same port and hostname as your APIs. Tyk then does not require a certificate in the handshake, even on a domain where every API uses a static allow list. To make the handshake fail without a certificate, set `control_api_port` to a different port, or set `control_api_hostname`. This does not apply if you set `skip_client_ca_announcement`.
+- If you set `security.control_api_use_mutual_tls` to `true` and the Tyk Gateway API uses the same port and hostname as your APIs, Tyk requires a certificate on every domain. Keyless APIs then fail the handshake.
+- If you set [`skip_client_ca_announcement`](/api-management/implement-tls#skipping-client-ca-announcement) to `true`, Tyk asks for a certificate on every domain. Separate domains then do not stop the dialog.
+
 ### Advanced Server-Side TLS Settings
 
 #### Controlling TLS Version and Cipher Suites
