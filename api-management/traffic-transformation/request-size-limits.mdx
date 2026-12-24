@@ -34,8 +34,8 @@ All size limits are stated in bytes and are applied only to the request _body_ (
 | Precedence | Granularity      | Error returned on failure      |
 | :------------ | :------------------ | :-------------------------------- |
 | 1st        | System (gateway) | `413 Request Entity Too Large` |
-| 2nd        | API              | `400 Request is too large`     |
-| 3rd        | Endpoint         | `400 Request is too large`     |
+| 2nd        | API              | `400 Request is too large`, or `411 Content length is required for this request` if the request has no `Content-Length` header |
+| 3rd        | Endpoint         | `400 Request is too large`, or `411 Content length is required for this request` if the request has no `Content-Length` header |
 
 
 <Note>
@@ -54,8 +54,31 @@ A value of zero (default) means that no maximum is set and the system-wide size 
 
 This limit will be evaluated before API-level or endpoint-level configurations. If this test fails, the Tyk Gateway will return an error `HTTP 413 Request Entity Too Large`.
 
+#### Large Request Bodies and Tyk Gateway Memory
 
+Tyk Gateway does not stream HTTP request bodies to the upstream service. It reads the full body into memory before it sends the request to the upstream service. If `max_request_body_size` is `0`, WebSocket connections and gRPC streaming requests are the only exceptions. [Tyk Streams](/api-management/event-driven-apis) (`x-tyk-streaming`) connects event sources such as Kafka. It does not change how the Gateway handles HTTP request bodies.
 
+The memory that the Gateway uses for one request can be several times the size of the body. If you do not set a system-level size limit, one large request can use all the memory of the Gateway process. The operating system or Kubernetes can then stop the Gateway with an out-of-memory (OOM) error. This stops traffic for all APIs on that Gateway.
+
+If your APIs can receive large payloads, set `max_request_body_size` to protect the Gateway. For example, this limits request bodies to 10 MiB:
+
+```json
+"http_server_options": {
+  "max_request_body_size": 10485760
+}
+```
+
+The environment variable is `TYK_GW_HTTPSERVEROPTIONS_MAXREQUESTBODYSIZE`. The limit also applies to requests that do not send a `Content-Length` header, such as chunked uploads. The Gateway stops reading the body when it reaches the limit and returns `HTTP 413`.
+
+When this limit is set, the Gateway reads the full request body, up to the limit, before it proxies the request. This includes gRPC client-streaming and bidirectional-streaming calls, so the Gateway does not stream them. The upstream service receives nothing until the client ends its stream, and gRPC server reflection stops working.
+
+API-level and endpoint-level limits do not replace the system-level limit:
+
+- They protect only the API or endpoint that you configure them on.
+- They do not check `GET`, `DELETE`, `HEAD`, `OPTIONS` and `TRACE` requests. The Gateway still reads the body of these requests into memory.
+- Custom plugins in the [`pre` hook](/api-management/plugins/plugin-types#request-plugins) run before these limits and can read the full body into memory. This does not apply to MCP APIs.
+
+The Gateway also limits how long a client can take to send a request with [`http_server_options.read_timeout`](/tyk-oss-gateway/configuration#http_server_options-read_timeout). The default is 120 seconds. If an upload takes longer, the Gateway stops the request and returns `HTTP 500`. Increase this value if clients upload large bodies over slow connections.
 
 <hr />
 
@@ -104,7 +127,7 @@ You can configure a request size limit (in bytes) to an API by configuring the `
 
 A value of zero (default) means that no maximum is set and the API-level size limit check will not be performed.
 
-This limit is applied to all endpoints within an API. It is evaluated after the Gateway-wide size limit and before any endpoint-specific size limit. If this test fails, the Tyk Gateway will report `HTTP 400 Request is too large`.
+This limit is applied to all endpoints within an API. It is evaluated after the Gateway-wide size limit and before any endpoint-specific size limit. If this test fails, the Tyk Gateway will report `HTTP 400 Request is too large`. If the request has no `Content-Length` header, it reports `HTTP 411`. This includes requests with no body, such as a `POST` without a `Content-Length` header.
 
 #### Applying a size limit for a specific endpoint
 
@@ -168,7 +191,7 @@ For example:
 }
 ```
 
-In this example the endpoint-level Request Size Limit middleware has been configured for HTTP `POST` requests to the `/anything` endpoint. For any call made to this endpoint, Tyk will check the size of the payload (Request body) and, if it is larger than 100 bytes, will reject the request, returning `HTTP 400 Request is too large`.
+In this example the endpoint-level Request Size Limit middleware has been configured for HTTP `POST` requests to the `/anything` endpoint. For any call made to this endpoint, Tyk will check the size of the payload (Request body) and, if it is larger than 100 bytes, will reject the request, returning `HTTP 400 Request is too large`. If the request has no `Content-Length` header, Tyk returns `HTTP 411`.
 
 The configuration above is a complete and valid Tyk OAS API Definition that you can import into Tyk to try out the virtual endpoint middleware.
 
@@ -228,12 +251,12 @@ You can configure a request size limit (in bytes) to an API by configuring the `
 
 A value of zero (default) means that no maximum is set and the API-level size limit check will not be performed.
 
-This limit is applied for all endpoints within an API. It is evaluated after the Gateway-wide size limit and before any endpoint-specific size limit. If this test fails, the Tyk Gateway will report `HTTP 400 Request is too large`.
+This limit is applied for all endpoints within an API. It is evaluated after the Gateway-wide size limit and before any endpoint-specific size limit. If this test fails, the Tyk Gateway will report `HTTP 400 Request is too large`. If the request has no `Content-Length` header, it reports `HTTP 411`. This includes requests with no body, such as a `POST` without a `Content-Length` header.
 
 #### Applying a size limit for a specific endpoint
 <a id="tyk-classic-endpoint"></a>
 
-The most granular control over request sizes is provided by the endpoint-level configuration. This limit will be applied after any Gateway-level or API-level size limits and is given in bytes. If this test fails, the Tyk Gateway will report `HTTP 400 Request is too large`.
+The most granular control over request sizes is provided by the endpoint-level configuration. This limit will be applied after any Gateway-level or API-level size limits and is given in bytes. If this test fails, the Tyk Gateway will report `HTTP 400 Request is too large`. If the request has no `Content-Length` header, it reports `HTTP 411`. This includes requests with no body, such as a `POST` without a `Content-Length` header.
 
 To enable the middleware you must add a new `size_limits` object to the `extended_paths` section of your API definition.
 
