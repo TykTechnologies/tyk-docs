@@ -122,7 +122,7 @@ test('custom credentials flow', async ({ page, context }) => {
 
     await live.getByRole('link', { name: APP_NAME }).first().click();
     await live.waitForLoadState('networkidle');
-    await live.setViewportSize({ width: 1440, height: 1500 });
+    await live.setViewportSize({ width: 1440, height: 1600 });
     await live.getByText('Custom API Token', { exact: true }).first().click();
     await live.waitForTimeout(1000);
     await normalizeLive();

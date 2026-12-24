@@ -54,7 +54,6 @@ async function selectMultiSelect2(page: Page, selectSelector: string, optionText
 }
 
 async function unfocusEditors(page: Page) {
-  await page.mouse.click(400, 100);
   await page.evaluate(() => {
     (document.activeElement as HTMLElement | null)?.blur();
     document.querySelectorAll('.redactor-focus, .is-focused').forEach((el) => {
@@ -198,6 +197,7 @@ test('7-8: Add Plan (Details & Plan limits)', async ({ page }) => {
   await portalShot(page, `${DIR}/plan-details`);
 
   // Plan limits, Auto approve, and Catalogue
+  await page.setViewportSize({ width: 1440, height: 1100 });
   await page.locator('input[name="QorResource.Quota"]').fill('25');
   await selectSelect2ByText(page, 'select[name="QorResource.quotaPeriod"]', '1 hour');
   await page.locator('input[name="QorResource.RateLimit"]').fill('3');
