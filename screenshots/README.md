@@ -80,6 +80,43 @@ npm run compare:cloud -- --write   # sets cloud_captured in manifest.yaml to tod
 
 If a screen needs data that the fixtures do not have, run the capture with `TYK_CLOUD_RECORD=1`. Then the specs read the live API, `lib/cloud-sanitize.ts` replaces the real values, and the result goes into the fixtures. The run fails if a real value is left. Check the new fixtures and images before you commit them.
 
+## Tyk Operator quickstart screenshots
+
+The four images in `img/portal/operator/` show the Developer Portal at the end of [Publish an API Product With Tyk Operator](../portal/operator/quickstart.mdx). They are `manual` images. The daily refresh does not take them, because the Portal stack has no Tyk Operator. `specs/portal-operator/quickstart.shot.ts` makes them, with `playwright.portal-operator.config.ts` and `scripts/capture-portal-operator.sh`. Retake them when the Portal UI changes.
+
+You need Docker, `kubectl`, `helm`, `kind` and a Tyk licence.
+
+1. Start a cluster with Tyk Pro (5.17.0 or later), Tyk Operator and Tyk Developer Portal (1.21.0 or later, with `TYK_PORTAL_ENABLEIDPREGISTRY=true`). The `tyk-operator-internal` repository does this: `make create-kind-cluster`, `make setup-pro`, then `make install-operator-helm`, and `hack/portal-e2e.sh install`. That script stores the Portal admin token in the Secret `portal-admin-token` in the namespace `tyk-cp`.
+2. Follow the quickstart, with the same resource names and the namespace `default`. The spec looks for the Product `default/payments-2241e442`, and the name comes from the namespace and the resource name. Leave the cluster in the state at the end of Step 6.
+3. Create the Portal admin that the spec signs in as. The email and password are in `lib/portal-env.ts`:
+
+   ```bash
+   kubectl -n tyk-cp port-forward svc/dev-portal-svc-portal-tyk-dev-portal 13001:3001 &
+   TOKEN=$(kubectl -n tyk-cp get secret portal-admin-token -o jsonpath='{.data.token}' | base64 -d)
+   curl -X POST -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"email":"priya.shah@example.com","first":"Priya","last":"Shah","password":"<password from lib/portal-env.ts>","role":"provider-admin","active":true,"provider":"password"}' \
+     http://localhost:13001/portal-api/users
+   ```
+
+4. Make the Portal available as `http://localhost:3001` inside the capture container. Chromium stores the Portal login cookie only for `localhost`. A container that forwards the port gives it that name:
+
+   ```bash
+   docker run -d --name portal-fwd alpine/socat TCP-LISTEN:3001,fork,reuseaddr TCP:host.docker.internal:13001
+   ```
+
+5. Take the screenshots, run them a second time, and check that the files do not change:
+
+   ```bash
+   npm run capture:portal-operator
+   cp -r .out/portal/operator /tmp/first && rm -rf .out
+   npm run capture:portal-operator
+   diff -r /tmp/first .out/portal/operator
+   ```
+
+6. Copy `.out/portal/operator/*.png` into `img/portal/operator/`, and run `npm run check-manifest`.
+
+Stop the forwarder with `docker rm -f portal-fwd`.
+
 ## Manifest
 
 `manifest.yaml` has one version for each product: `version` (Dashboard), `portal_version`, and `ai_studio_version`. Each is the image tag that the product's `auto` images were captured from. It also records each image:
@@ -89,13 +126,13 @@ If a screen needs data that the fixtures do not have, run the capture with `TYK_
 | `image` | Path of the image in the repository |
 | `component` | Product that the image shows |
 | `source` | `auto` (made by a script), `manual` (third-party UI, captured by hand), or `diagram` |
-| `script` | The script that makes the image (`auto` only) |
+| `script` | The script that makes the image. Required for `auto`. A `manual` image can name the script to run by hand. |
 | `pages` | Pages that use the image |
 | `replaces` | Older image that the page used before (kept in `img/`) |
 
 The workflow takes only `auto` images. List `manual` and `diagram` images too, so that the manifest shows every image in a covered folder.
 
-The `check-manifest` job fails a PR that adds an image to a covered folder without a manifest entry.
+The `check-manifest` job fails a PR that adds or changes an image without a manifest entry, in any folder under `img/`. If you need to update an image that has no entry, add a new image with an entry instead. Older docs versions link to the old file. It also fails when an image in a covered folder has no entry. Other images in `img/` are not checked.
 
 ## Secrets for CI
 
