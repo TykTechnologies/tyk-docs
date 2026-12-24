@@ -443,6 +443,68 @@ export async function ensureHooliJwtApi(key: string) {
   if (res.Status !== 'OK') throw new Error(`Cannot create ${hooliJwtOas.info.title}: ` + JSON.stringify(res));
 }
 
+// MCP proxies for the MCP Gateway specs, with the names that the MCP pages use.
+// The upstream of the remote proxies is the mock-mcp service in stack/docker-compose.yml.
+// The specs create and delete them, because the Policy screens list MCP proxies
+// together with the APIs that other specs show.
+export const mcp = {
+  mock: { name: 'Mock MCP Server', id: 'mock-mcp-server' },
+  github: { name: 'github', id: 'github-mcp' },
+  orders: { name: 'orders', id: 'orders-mcp' },
+  aggregator: { name: 'company-tools', id: 'company-tools-mcp' },
+};
+
+function mcpProxy(p: { name: string; id: string }, description: string, upstream: string, middleware = {}, extra = {}) {
+  const listenPath = `/${p.name.toLowerCase().replace(/ /g, '-')}/`;
+  const doc = oasApi(p.name, p.id, listenPath, {}, false) as any;
+  doc.info.description = description;
+  doc['x-tyk-api-gateway'].upstream.url = upstream;
+  doc['x-tyk-api-gateway'].middleware = middleware;
+  return { ...doc, ...extra };
+}
+
+export async function ensureMcpProxies() {
+  const key = await docsUserKey();
+  const remote = 'http://mcp.example.com:7878/mcp';
+  const existing = ((await api(key, '/mcps?p=-1')).mcps ?? []) as any[];
+  const docs = [
+    mcpProxy(mcp.mock, 'Mock server with 15 sample tools', remote),
+    mcpProxy(mcp.github, 'Remote MCP server for repository tools', remote),
+    mcpProxy(mcp.orders, 'Order tools generated from the Acme Orders API', 'tyk://acme-orders/mcp', {}, {
+      'x-tyk-mcp-server': {
+        primitives: [
+          { source: { operationId: 'listOrders' }, name: 'list_orders', allow: true },
+          { source: { operationId: 'createOrder' }, name: 'create_order', allow: true },
+          { source: { operationId: 'getOrder' }, name: 'get_order', allow: true },
+        ],
+      },
+    }),
+    // Last, because Tyk checks that the aggregated proxies exist.
+    mcpProxy(mcp.aggregator, 'Tools from the orders and github proxies', 'tyk://mcp-aggregator', { mcpTools: { orders__list_orders: { allow: { enabled: true } } } }, {
+      'x-tyk-mcp-aggregator': {
+        upstreams: [
+          { apiId: mcp.orders.id, alias: 'orders' },
+          { apiId: mcp.github.id, alias: 'github' },
+        ],
+      },
+    }),
+  ];
+  for (const doc of docs) {
+    if (existing.some((m) => m.info?.title === doc.info.title)) continue;
+    const res = await api(key, '/mcps', 'POST', doc);
+    if (res.Status !== 'OK') throw new Error(`Cannot create the MCP proxy ${doc.info.title}: ` + JSON.stringify(res));
+  }
+}
+
+export async function deleteMcpProxies() {
+  const key = await docsUserKey();
+  // The aggregator first: Tyk does not delete a proxy that an aggregator uses.
+  for (const { id } of [mcp.aggregator, mcp.orders, mcp.github, mcp.mock]) {
+    const res = await api(key, `/mcps/${id}`, 'DELETE');
+    if (res.Status !== 'OK') throw new Error(`Cannot delete the MCP proxy ${id}: ` + JSON.stringify(res));
+  }
+}
+
 export async function seedDashboard() {
   await ensureOrg();
   await ensureUser({ ...docsUser, admin: true });
