@@ -255,7 +255,6 @@ async function selectMultiSelect2ByText(page: Page, selectSelector: string, opti
 }
 
 async function unfocusEditors(page: Page) {
-  await page.mouse.click(400, 100);
   await page.evaluate(() => {
     (document.activeElement as HTMLElement | null)?.blur();
     document.querySelectorAll('.redactor-focus, .is-focused').forEach((el) => {
