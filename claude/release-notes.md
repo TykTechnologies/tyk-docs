@@ -12,7 +12,6 @@ A release note tells the user what changed. The topic page tells the user how to
 - Do not put step-by-step procedures, long configuration examples or concept explanations in a release note. Put them in the topic page.
 - A short before/after example is permitted for a breaking change.
 - If no topic page exists for the feature, write one. Do not use the release note as a substitute.
-- Keep each entry to a short outline of the change. Do not add configuration tables, JSON examples, lists of endpoints or error codes, UI walkthroughs, "limitations" sub-sections or bold sub-headings inside an entry.
 - Link each feature, configuration option and concept that you name to its page.
 
 ## Scope and Consistency
