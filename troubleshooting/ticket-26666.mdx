@@ -1,0 +1,36 @@
+---
+title: "Recovering from Control Plane Redis data loss"
+description: "Loss of Control Plane Redis contents during a planned production deployment of a distributed (MDCB) Tyk installation invalidated the Tyk Dashboard admin user's API access token, which stopped the Data Plane Gateways from deploying/synchronising and broke scripts that used the admin token. Recovery was achieved by resetting/recreating the Dashboard admin user so the access token was resynchronised into Control Plane Redis, then redeploying the Data Plane Gateways with the regenerated token. The same engagement identified that both Data Plane clusters used the same slave_options.group_id, which will break synchronisation of APIs, policies and keys."
+---
+
+## Recovering from Control Plane Redis data loss
+
+If the contents of Control Plane Redis are lost (for example, a Redis restart without persistence, a `FLUSHALL`, a failover to an empty replica, or loss of the Redis volume), a distributed Tyk deployment can fail in ways that look unrelated. Control Plane Redis stores the Tyk Dashboard user sessions, so the Dashboard API credentials used by Data Plane Gateways are no longer recognised even though the users still exist in the Dashboard store and the Gateway configuration is unchanged.
+
+### Symptoms
+
+- Tyk Dashboard API requests authenticated with an existing user access token start returning `401` or `403`, although the user is still present in the Dashboard database.
+- Data Plane Gateways running in RPC/slave mode cannot log in to Tyk MDCB: Gateway logs repeat `RPC Login incorrect`, and `GET /hello` reports `"rpc": {"status": "fail"}` with output `Could not connect to RPC`.
+- Data Plane Gateways stop receiving API definitions, policies and keyspace updates, so a newly deployed or restarted Data Plane Gateway starts with no APIs to serve.
+- Scripts and automation that call the Dashboard admin API with the existing token fail for the same reason.
+
+### Root cause
+
+The Tyk Dashboard stores each user's session, keyed by their API access credentials, in Control Plane Redis. In a distributed deployment, a Data Plane Gateway authenticates to MDCB with a Dashboard user's API access credentials from `slave_options.api_key` (`TYK_GW_SLAVEOPTIONS_APIKEY`), while `slave_options.rpc_key` (`TYK_GW_SLAVEOPTIONS_RPCKEY`) carries the Organization ID. Control Plane Redis cannot be rebuilt from any other Tyk component, so losing its contents removes the sessions that validate those credentials.
+
+### Recovery steps
+
+1. Confirm the cause: check `GET /hello` on a Data Plane Gateway (`rpc` status `fail`), and check the Gateway and MDCB logs for repeated login failures.
+2. Regenerate the session for the Dashboard user whose API access credentials the Data Plane Gateways use:
+- Reset that user's Dashboard API access credentials so a new access key is generated and written into Control Plane Redis. The Dashboard API exposes this as `PUT /api/users/{userId}/actions/key/reset`.
+- If the user cannot authenticate, delete and recreate the Dashboard admin user in the Dashboard. Creating the user regenerates its API access credentials and resynchronises the token into Control Plane Redis.
+3. Put the regenerated credentials in the Data Plane Gateways' `slave_options.api_key` (`TYK_GW_SLAVEOPTIONS_APIKEY`). Keep `slave_options.rpc_key` set to the Organization ID. If credentials are read from a KV store or a secret, update it before restarting the Gateways.
+4. Restart or redeploy the Data Plane Gateways so they reconnect to MDCB and sync API definitions, policies and keys.
+5. Verify: `GET /hello` should report `"redis": {"status": "pass"}` and `"rpc": {"status": "pass"}`, MDCB logs should show Gateway login and ping activity, and the Data Plane Gateways should list the expected APIs and policies.
+
+### Related considerations
+
+- `invalid_key_cache_ttl` on MDCB caches failed Gateway login attempts. A lower value (for example `30` seconds) allows faster reconnection after a Redis outage.
+- Other data held in Control Plane Redis is also lost, including API client Sessions, OAuth tokens issued by the Tyk OAuth 2.0 authorization server, the Tyk Certificate Store, distributed locks, and the pub/sub channel used to push hot-reload notifications. Plan to re-issue or recreate anything the deployment depends on.
+- The impact grows the longer the installation has been running before the loss. Prevent future loss by running Control Plane Redis with persistence enabled (for example AOF or snapshots) and a high-availability topology such as Redis Sentinel or Redis Cluster, and by keeping restorable backups.
+- Confirm that every Data Plane cluster has a distinct `slave_options.group_id` (`TYK_GW_SLAVEOPTIONS_GROUPID`). If two clusters share a group ID, one cluster can pick up the other's keyspace events and the affected cluster stops receiving updates, breaking synchronisation of APIs, policies and keys.
