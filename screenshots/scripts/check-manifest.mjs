@@ -58,6 +58,7 @@ const COVERED = [
   'img/dashboard/navigation',
   'img/dashboard/getting-started',
   'img/dashboard/jwt',
+  'img/dashboard/mcp',
   'img/dashboard/certificate-details',
   'img/ai-studio',
   'img/tyk-cloud',

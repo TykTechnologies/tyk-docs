@@ -12,7 +12,7 @@ It covers three products. Each product has its own stack, scripts, and version i
 
 ## How it works
 
-1. `stack/docker-compose.yml` starts Dashboard, Gateway, Redis, and Postgres from released images.
+1. `stack/docker-compose.yml` starts Dashboard, Gateway, Redis, and Postgres from released images, and a small mock MCP server (`fixtures/mock-mcp-server.mjs`).
 2. `lib/seed.ts` creates an organisation and sample users through the Dashboard Admin API.
 3. `specs/**/*.shot.ts` open the Dashboard, go to each screen, and take one screenshot for each image. The scripts write to `.out/`.
 4. `scripts/compare.mjs` compares `.out/` with `img/`. With `--write`, it copies the images that changed into `img/` and sets `version` in `manifest.yaml`.
