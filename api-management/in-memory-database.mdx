@@ -116,3 +116,77 @@ The `cache_storage` block accepts the same fields as the main `storage` block. S
 ## Compatible Engines
 
 [Valkey](https://valkey.io/) is supported as a Redis-compatible alternative engine, for fresh environments - there is no migration path from an existing Redis deployment to Valkey.
+
+
+## Remediating Control Plane Redis memory exhaustion caused by accumulated expired API keys
+
+## Overview
+
+Control Plane Redis is the source of truth for your Tyk deployment: it stores API client Sessions (keys), API definitions, security policies, OAuth tokens, certificates, and Dashboard user sessions.
+
+If Sessions are created without a lifetime, they are written to Redis with no TTL (`TTL -1`). Redis never evicts them, so both valid and already-expired keys accumulate indefinitely. Over time this grows Redis memory until the instance reaches its `maxmemory` threshold, at which point the Control Plane can no longer store new sessions or publish updates, and Data Plane gateways stop receiving policy and key synchronisation updates.
+
+This article explains how to recover from that state and how to prevent it recurring.
+
+## Symptoms
+
+- Gateways stop picking up policy and key changes (no keyspace updates reach the Data Plane).
+- Control Plane Redis reports memory at or near its allocation, with `evicted_keys` / `rejected_connections` rising or writes failing.
+- `DBSIZE` is very large relative to the number of active keys, and a large portion of the stored session keys return `TTL -1` or have already passed their `expires` timestamp.
+- The Gateway startup/health check warns that `global_session_lifetime` is zero and that tokens will not be deleted from Redis.
+
+## Root Cause
+
+A Session's Redis TTL is derived from the configured lifetime. It has no TTL (and is therefore never removed by Redis) when any of the following apply:
+
+- `global_session_lifetime` is `0` and no API-level `session_lifetime` / Tyk OAS `customKeyLifetime` is set.
+- `session_lifetime` / `customKeyLifetime.value` is explicitly `0s`.
+- `post_expiry_action` is `retain` with `post_expiry_grace_period` set to `-1` (retain forever).
+
+Expired keys are still rejected at request time (based on the `expires` timestamp), but they remain physically present in Redis and continue to consume memory.
+
+### Why changing the policy afterwards is not enough on its own
+
+Existing Sessions are not retroactively cleaned up by a configuration change:
+
+- A policy's validity period (`key_expires_in`) is applied only when a Session is first created. Updating a policy does not recalculate `expires` for keys that already exist.
+- `post_expiry_action` and `post_expiry_grace_period` are evaluated dynamically in memory on each request, but the Redis TTL is only rewritten when the Session itself is modified and re-saved by the Gateway.
+
+Setting a lifetime therefore protects future Sessions; the backlog of already-accumulated Sessions must be cleared separately.
+
+## Fix
+
+### 1. Restore service (immediate)
+
+Increase the memory allocated to Control Plane Redis (or scale the Redis host/cluster) until writes succeed and gateways resume syncing. Confirm in the Gateway logs that keyspace/policy updates are again flowing and that key updates propagate to the Data Plane.
+
+### 2. Configure a lifetime so new Sessions receive a TTL
+
+Choose one or more of the following, depending on how keys are issued:
+
+- **Gateway-wide (recommended catch-all):** set `global_session_lifetime` (and `force_global_session_lifetime: true` if you use JWT/OAuth 2.0 dynamic sessions or per-API settings vary), so every Session gets a TTL regardless of per-API configuration.
+- **Per API:** set `session_lifetime` (Tyk Classic) or `customKeyLifetime` (Tyk OAS). Note that the Dashboard UI does not expose a form field for these; set them through the API definition.
+- **Per policy:** configure the key validity period (`key_expires_in`) and a post-expiry action of `delete` (or `retain` with a finite grace period) in the policy's *Behaviour on key expiry* settings.
+
+### 3. Clean up the accumulated backlog
+
+Take a Redis backup first, then work in a controlled maintenance window:
+
+1. Sample the existing sessions to confirm how many have no TTL or have already expired (for example, iterate a small batch of session keys and inspect `TTL` and `PTTL`).
+2. Use a rate-limited scan (never `KEYS *` in production) to enumerate session keys, and delete only those that are clearly expired or whose `expires` timestamp has long passed and that are not needed for audit purposes.
+3. If you rely on `post_expiry_action: retain` for a compliance/audit window, retain only the finite grace period you actually need.
+4. Monitor memory after each batch so the deletion load does not saturate Redis.
+
+If your deployment uses the Tyk Dashboard/Gateway APIs for key management, prefer revoking keys through those APIs where practical so the Control Plane and Data Plane stay consistent.
+
+## Verification
+
+- `INFO memory` shows `used_memory` / `used_memory_rss` stable or decreasing after cleanup.
+- A newly created key returns a positive `TTL` in Redis.
+- An expired key is removed from Redis automatically after its TTL lapses.
+- Gateways report successful policy/key synchronisation and pick up a test key change.
+- The Gateway startup check no longer reports a zero session lifetime.
+
+## Applies To
+
+All Tyk self-managed (control plane + hybrid data plane) and Tyk Cloud deployments where API keys or dynamically generated sessions are stored in Control Plane Redis. The preferred `post_expiry_action` / `post_expiry_grace_period` controls require Dashboard/Gateway 5.13.0 or later; on earlier versions use `session_lifetime` / `customKeyLifetime` or `global_session_lifetime`.
