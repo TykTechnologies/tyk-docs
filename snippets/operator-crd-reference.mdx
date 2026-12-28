@@ -3042,6 +3042,14 @@ OperatorContextSpec defines the desired state of OperatorContext
 
 <ParamField body="env.org" type="string" />
 
+<ParamField body="env.portal_auth" type="string">
+  PortalAuth is the token the operator uses to sign in to the Developer Portal. The Dashboard token will not work here. The token belongs to one Portal admin account, and the operator is allowed to do whatever that account is allowed to do, so choose the account with that in mind. There are three ways to get the token for it, and they all give you the same value. 1. From the Portal's admin UI. Sign in as that account, open your profile page, and copy the token shown under "Personal credentials to access portal APIs". 2. From bootstrapping. When a Portal is first set up with an admin user, the token is written to the Portal's own log, and the bootstrap endpoint returns it in its reply. 3. By building it yourself. The token is the account's api_token from the Portal's database, signed with the Portal's JWT signing key. This needs the signing key, which unlocks every account rather than just this one, so prefer either of the ways above. The token does not expire. It stops working if someone presses "Reset Credential" on that account's profile page, or if the Portal's signing key is changed. In both cases fetch the new token and update it here. Keep it in the Secret named by secretRef rather than writing it here. The operator never reports it in status and never writes it to its logs.
+</ParamField>
+
+<ParamField body="env.portal_url" type="string">
+  PortalURL is the address of your Tyk Developer Portal, including the /portal-api path it serves its admin api on. For example: "http://portal.example.com:3001/portal-api". The Developer Portal is a separate product from the Dashboard and runs at its own address, so this is never the same value as url. Leave it empty if you do not use the Developer Portal.
+</ParamField>
+
 <ParamField body="env.url" type="string" />
 
 <ParamField body="env.user_group_owners[]" type="string" />
@@ -3772,6 +3780,596 @@ TykOAuthClientSpec defines the desired state of TykOAuthClient.
 
 <ParamField body="writeToSecretRef.namespace" type="string">
   The k8s namespace of the resource being targeted. When omitted this will be set to the namespace of the object that is being reconciled.
+</ParamField>
+
+## TykPortalCatalogue
+
+TykPortalCatalogueSpec defines the desired state of TykPortalCatalogue.
+
+### Top-Level Fields
+
+<ParamField body="displayName" type="string" required>
+  DisplayName is the name developers see.
+</ParamField>
+
+<ParamField body="slug" type="string" required>
+  Slug is the catalogue's part of the public URL. Changing it changes that URL, and links to the old one stop working.
+</ParamField>
+
+<ParamField body="visibility" type="string" required>
+  Visibility is Public, seen by everyone, or Private, seen only by logged-in developers in its audience. A Private catalogue with no audience is seen by every logged-in developer. **Allowed values:** `Public`, `Private`.
+</ParamField>
+
+### audience
+
+<ParamField body="audience" type="object">
+  Audience names who can see a Private catalogue. The audience is the complete list: without it, a Private catalogue is seen by every logged-in developer.
+</ParamField>
+
+<ParamField body="audience.organisationRefs[]" type="object">
+  OrganisationRefs names TykPortalOrganisations in the same namespace.
+</ParamField>
+
+<ParamField body="audience.organisationRefs[].name" type="string" required>
+  Name of the referenced object.
+</ParamField>
+
+<ParamField body="audience.teamRefs[]" type="object">
+  TeamRefs names TykPortalTeams in the same namespace.
+</ParamField>
+
+<ParamField body="audience.teamRefs[].name" type="string" required>
+  Name of the referenced object.
+</ParamField>
+
+### contextRef
+
+<ParamField body="contextRef" type="object">
+  Context names the OperatorContext that holds the Developer Portal address and token (portal_url and portal_auth). It defaults to the resource's own namespace; an OperatorContext in another namespace may be used only when it carries the label tyk.tyk.io/allow-cross-namespace: "true". Immutable.
+</ParamField>
+
+<ParamField body="contextRef.name" type="string" required>
+  k8s resource name
+</ParamField>
+
+<ParamField body="contextRef.namespace" type="string">
+  The k8s namespace of the resource being targeted. When omitted this will be set to the namespace of the object that is being reconciled.
+</ParamField>
+
+### planRefs
+
+<ParamField body="planRefs[]" type="object">
+  PlanRefs names the TykPortalPlans in the same namespace the catalogue publishes.
+</ParamField>
+
+<ParamField body="planRefs[].name" type="string" required>
+  Name of the referenced object.
+</ParamField>
+
+### productRefs
+
+<ParamField body="productRefs[]" type="object">
+  ProductRefs names the TykPortalProducts in the same namespace the catalogue publishes. The catalogue is written to the Portal only once every reference is on the Portal.
+</ParamField>
+
+<ParamField body="productRefs[].name" type="string" required>
+  Name of the referenced object.
+</ParamField>
+
+## TykPortalOAuthProvider
+
+TykPortalOAuthProviderSpec defines the desired state of TykPortalOAuthProvider. An OAuth Provider is the Developer Portal's record of an external identity provider, such as Keycloak or Okta, that developers register with to get credentials. Its client types are listed here because the Portal does not let them exist on their own. There is no field for the Portal's id. The operator derives it from the namespace and name and uses it to find its own record; see decision 0016.
+
+### Top-Level Fields
+
+<ParamField body="type" type="string" required>
+  Type is which identity provider product this is. **Allowed values:** `Keycloak`, `Gluu`, `Okta`, `Other`.
+</ParamField>
+
+<ParamField body="wellKnownURL" type="string" required>
+  WellKnownURL is the identity provider's OpenID Connect discovery address. The Portal fetches it to find the issuer and JWKS address, and those two identify the provider. Only one provider per identity is allowed, so two resources pointing at the same realm clash however they are named. The Portal fetches the address again whenever this value changes, so an identity provider that cannot be reached fails the save.
+</ParamField>
+
+<ParamField body="insecureSkipVerify" type="boolean">
+  InsecureSkipVerify turns off TLS checks when the Portal calls the identity provider. Use it for a development provider with a self-signed certificate.
+</ParamField>
+
+<ParamField body="name" type="string">
+  Name is the provider name shown in the Portal. Defaults to "&lt;namespace&gt;-&lt;name&gt;". It can be changed later: the Portal allows two providers to share a name, and the operator does not use it to find its record. A rename never reaches the Dashboard's IdP registry. The Portal sends that record only when the provider is created, when its address changes or when its scope claim changes, so the Dashboard keeps the old name.
+</ParamField>
+
+<ParamField body="scopeClaimName" type="string">
+  ScopeClaimName is the JWT claim the Gateway reads scopes from. Leave it empty unless your provider is unusual: the Gateway then uses "scope", which is what Keycloak sends, while Okta and Entra send "scp". This resource owns the value. The Portal re-asserts it on the Dashboard's IdP registry record whenever it sees a difference, so nothing else can hold it; a second writer would simply take turns with the Portal, with no error at any point. A wrong claim fails silently: the Gateway falls back to the standard name and a token without that claim skips scope-to-policy mapping altogether.
+</ParamField>
+
+### registrationTokenSecretRef
+
+<ParamField body="registrationTokenSecretRef" type="object" required>
+  RegistrationTokenSecretRef names the Secret holding the registration access token. The Portal presents this token to the identity provider when it registers a client for a developer. The token is only ever sent to the Portal. Rotating it in the Secret is noticed and sent without this resource changing and without restarting the operator.
+</ParamField>
+
+<ParamField body="registrationTokenSecretRef.name" type="string" required>
+  Name of the Secret, which must be in this resource's own namespace.
+</ParamField>
+
+<ParamField body="registrationTokenSecretRef.key" type="string">
+  Key in the Secret's data. Defaults to "registrationAccessToken".
+</ParamField>
+
+### clientTypes
+
+<ParamField body="clientTypes[]" type="object">
+  ClientTypes are the registration profiles developers choose from. The operator makes the Portal match this list: it adds what is missing, updates what differs and removes what is no longer here. A provider with no client types is allowed. Developers cannot register against it until one is added.
+</ParamField>
+
+<ParamField body="clientTypes[].grantTypes[]" type="string" required>
+  GrantTypes are the grant types a client registered with this profile can use. The Portal requires at least one and stores them in one comma-separated column, which is why its API calls the field GrantType. The order does not matter. **Allowed values:** `authorization_code`, `pkce`, `client_credentials`, `device_code`, `refresh_token`, `password`, `implicit`.
+</ParamField>
+
+<ParamField body="clientTypes[].key" type="string" required>
+  Key identifies this client type. It is what the operator matches the Portal record by, through the custom id derived from it, and what this list is keyed by. It is never shown to a developer, so it is free to stay the same while the name changes. Changing a key is a different client type, not a rename: the old one is removed and a new one created, which is what a changed identity has to mean. Rename through the name field instead, which costs nothing and keeps the Portal record.
+</ParamField>
+
+<ParamField body="clientTypes[].responseTypes[]" type="string" required>
+  ResponseTypes are the response types a client registered with this profile can ask for. The Portal requires at least one. The order does not matter. **Allowed values:** `code`, `token`, `id_token`, `none`.
+</ParamField>
+
+<ParamField body="clientTypes[].description" type="string">
+  Description is shown to developers next to the name. The Portal stores it in a 255-character column, so a longer one is refused here rather than being truncated there: a truncated value reads back shorter than it was sent, and the operator would then rewrite it on every pass while reporting the resource healthy.
+</ParamField>
+
+<ParamField body="clientTypes[].name" type="string">
+  Name is shown to developers. The Portal puts no restriction on it, so "Web App 2.0" is fine. Leave it out to use the key, which suits a key that already reads well. Changing it is an ordinary update: the record is addressed by its custom id, so the Portal keeps it and every product holding it keeps working. Space inside the name is allowed; space around it is refused, because the Portal stores it verbatim and a name that differs only by invisible characters reads as unchanged while the operator keeps rewriting it.
+</ParamField>
+
+<ParamField body="clientTypes[].oktaAppType" type="string">
+  OktaAppType is read only when type is Okta, and giving it on any other provider is refused: the Portal would store a value it then ignores, which reads as configured when it is not. Omit it rather than setting the empty string. **Allowed values:** `web`, `native`, `browser`, `service`.
+</ParamField>
+
+<ParamField body="clientTypes[].tokenEndpointAuthMethod" type="string">
+  TokenEndpointAuthMethod is how the registered client authenticates. Omit it to use the identity provider's own default; the empty string is not one of the values. **Allowed values:** `client_secret_basic`, `client_secret_post`, `none`.
+</ParamField>
+
+### contextRef
+
+<ParamField body="contextRef" type="object">
+  Context is the namespace/name of the OperatorContext whose environment holds the Portal address and token. An OperatorContext in another namespace may only be used when it carries the label tyk.tyk.io/allow-cross-namespace: "true".
+</ParamField>
+
+<ParamField body="contextRef.name" type="string" required>
+  k8s resource name
+</ParamField>
+
+<ParamField body="contextRef.namespace" type="string">
+  The k8s namespace of the resource being targeted. When omitted this will be set to the namespace of the object that is being reconciled.
+</ParamField>
+
+## TykPortalOrganisation
+
+TykPortalOrganisationSpec defines the desired state of TykPortalOrganisation.
+
+### Top-Level Fields
+
+<ParamField body="displayName" type="string" required>
+  DisplayName is the organisation's name in the Portal. The Portal keeps names unique: a name another organisation holds is reported with reason NameConflict. A change renames the organisation; the Default team the Portal created with it keeps its first name.
+</ParamField>
+
+### contextRef
+
+<ParamField body="contextRef" type="object">
+  Context names the OperatorContext that holds the Developer Portal address and token (portal_url and portal_auth). It defaults to the resource's own namespace; an OperatorContext in another namespace may be used only when it carries the label tyk.tyk.io/allow-cross-namespace: "true". Immutable.
+</ParamField>
+
+<ParamField body="contextRef.name" type="string" required>
+  k8s resource name
+</ParamField>
+
+<ParamField body="contextRef.namespace" type="string">
+  The k8s namespace of the resource being targeted. When omitted this will be set to the namespace of the object that is being reconciled.
+</ParamField>
+
+### deletionPolicy
+
+<ParamField body="deletionPolicy" type="object">
+  DeletionPolicy says what happens to the Portal organisation when this resource is deleted. Deleting an organisation deletes its teams, revokes its developers' apps and credentials, and moves its developers to the Default Organisation.
+</ParamField>
+
+<ParamField body="deletionPolicy.portal" type="string">
+  Portal is Delete (the default when unset) or Orphan. Orphan removes the finalizer without calling the Portal and leaves the Portal record in place; applying the same resource again, in this or another cluster, takes that record over. Set Orphan only for a cluster migration, and remove it afterwards. **Allowed values:** `Delete`, `Orphan`.
+</ParamField>
+
+## TykPortalPlan
+
+TykPortalPlanSpec defines the desired state of TykPortalPlan.
+
+### Top-Level Fields
+
+<ParamField body="autoApproveAccessRequests" type="boolean">
+  AutoApproveAccessRequests approves access requests for the plan without a review.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Description is shown to developers with the plan.
+</ParamField>
+
+<ParamField body="displayName" type="string">
+  DisplayName is the name developers see.
+</ParamField>
+
+<ParamField body="jwtScope" type="string">
+  JWTScope is the scope a JWT must carry to use the plan.
+</ParamField>
+
+<ParamField body="keyExpiresIn" type="integer">
+  KeyExpiresIn is how long a key issued under the plan lives, in seconds. 0 means it never expires.
+</ParamField>
+
+### providerRef
+
+<ParamField body="providerRef" type="object" required>
+  ProviderRef names the TykPortalProvider in the same namespace whose Dashboard holds the plan's policy. The policy carries that provider's policy tags. Immutable: delete and recreate the TykPortalPlan to move it to another provider.
+</ParamField>
+
+<ParamField body="providerRef.name" type="string" required>
+  Name of the referenced object.
+</ParamField>
+
+### quota
+
+<ParamField body="quota" type="object" required>
+  Quota is the usage quota on API traffic, set on the Dashboard policy.
+</ParamField>
+
+<ParamField body="quota.max" type="integer">
+  Max is the number of requests allowed before the quota renews.
+</ParamField>
+
+<ParamField body="quota.renewalRate" type="integer">
+  RenewalRate is how often the quota renews, in seconds.
+</ParamField>
+
+<ParamField body="quota.unlimited" type="boolean">
+  Unlimited turns the quota off. Leave max and renewalRate unset when it is true.
+</ParamField>
+
+### rateLimit
+
+<ParamField body="rateLimit" type="object" required>
+  RateLimit is the rate limit on API traffic, set on the Dashboard policy.
+</ParamField>
+
+<ParamField body="rateLimit.per" type="integer">
+  Per is the period, in seconds.
+</ParamField>
+
+<ParamField body="rateLimit.rate" type="integer">
+  Rate is the number of requests allowed in each period.
+</ParamField>
+
+<ParamField body="rateLimit.unlimited" type="boolean">
+  Unlimited turns the rate limit off. Leave rate and per unset when it is true.
+</ParamField>
+
+### accessRequestQuota
+
+<ParamField body="accessRequestQuota" type="object">
+  AccessRequestQuota limits how often one developer may request access to the plan. It defaults to unlimited.
+</ParamField>
+
+<ParamField body="accessRequestQuota.max" type="integer">
+  Max is the number of access requests a developer may make in each period.
+</ParamField>
+
+<ParamField body="accessRequestQuota.renewalRate" type="integer">
+  RenewalRate is the period, in seconds.
+</ParamField>
+
+<ParamField body="accessRequestQuota.unlimited" type="boolean">
+  Unlimited lets a developer request access any number of times.
+</ParamField>
+
+### contextRef
+
+<ParamField body="contextRef" type="object">
+  Context names the OperatorContext that holds the Developer Portal address and token (portal_url and portal_auth). It defaults to the resource's own namespace; an OperatorContext in another namespace may be used only when it carries the label tyk.tyk.io/allow-cross-namespace: "true". Immutable.
+</ParamField>
+
+<ParamField body="contextRef.name" type="string" required>
+  k8s resource name
+</ParamField>
+
+<ParamField body="contextRef.namespace" type="string">
+  The k8s namespace of the resource being targeted. When omitted this will be set to the namespace of the object that is being reconciled.
+</ParamField>
+
+### metaData
+
+<ParamField body="metaData[]" type="object">
+  MetaData is set on the Dashboard policy and copied into the sessions of keys issued under the plan.
+</ParamField>
+
+<ParamField body="metaData[].key" type="string" required>
+  Key of the entry.
+</ParamField>
+
+<ParamField body="metaData[].value" type="string">
+  Value of the entry.
+</ParamField>
+
+### productRefs
+
+<ParamField body="productRefs[]" type="object">
+  ProductRefs names the TykPortalProducts in the same namespace the plan applies to. The plan is written to the Portal only once every one of them has been created.
+</ParamField>
+
+<ParamField body="productRefs[].name" type="string" required>
+  Name of the referenced object.
+</ParamField>
+
+## TykPortalProduct
+
+TykPortalProductSpec defines the desired state of TykPortalProduct.
+
+### Top-Level Fields
+
+<ParamField body="isDocumentationOnly" type="boolean" required>
+  IsDocumentationOnly makes a product that only shows documentation and has no Dashboard access policy. Portal cannot switch a product between the two modes, so this is immutable: delete and recreate the resource to change it.
+</ParamField>
+
+<ParamField body="apiIDs[]" type="string">
+  APIIDs lists Dashboard api_id values of APIs the operator does not manage.
+</ParamField>
+
+<ParamField body="content" type="string">
+  Content is the long description shown on the product page.
+</ParamField>
+
+<ParamField body="dcrEnabled" type="boolean">
+  DCREnabled turns on Dynamic Client Registration for this product. It needs the Portal's Client IdP Registry (TYK_PORTAL_ENABLEIDPREGISTRY=true); without it the product is not written and reports Ready=False. It needs at least one entry in dcrClientTypeRefs.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Description is the short description shown in the catalogue.
+</ParamField>
+
+<ParamField body="displayName" type="string">
+  DisplayName is the name developers see.
+</ParamField>
+
+<ParamField body="providerID" type="integer">
+  ProviderID is the Portal id of the provider (the Dashboard connection) the product belongs to. Set exactly one of providerID and providerRef. Immutable. Deleting that provider in the Portal also deletes its products.
+</ParamField>
+
+<ParamField body="tags[]" type="string">
+  Tags lists tag names. Missing tags are created in the Portal; tags are never deleted.
+</ParamField>
+
+### apiRefs
+
+<ParamField body="apiRefs[]" type="object">
+  APIRefs names Tyk API resources in the same namespace that the product grants access to. List an API with mutual TLS in apiIDs instead: Portal writes developer certificates into the API definition, and the operator would remove them.
+</ParamField>
+
+<ParamField body="apiRefs[].kind" type="string" required>
+  Kind of the referenced resource. **Allowed values:** `ApiDefinition`, `TykOasApiDefinition`, `TykStreamsApiDefinition`, `TykMcpProxyDefinition`.
+</ParamField>
+
+<ParamField body="apiRefs[].name" type="string" required>
+  Name of the referenced resource.
+</ParamField>
+
+<ParamField body="apiRefs[].group" type="string" default="tyk.tyk.io">
+  Group of the referenced resource. **Allowed values:** `tyk.tyk.io`.
+</ParamField>
+
+### contextRef
+
+<ParamField body="contextRef" type="object">
+  Context names the OperatorContext that holds the Developer Portal address and token (portal_url and portal_auth). It defaults to the resource's own namespace; an OperatorContext in another namespace may be used only when it carries the label tyk.tyk.io/allow-cross-namespace: "true". Immutable.
+</ParamField>
+
+<ParamField body="contextRef.name" type="string" required>
+  k8s resource name
+</ParamField>
+
+<ParamField body="contextRef.namespace" type="string">
+  The k8s namespace of the resource being targeted. When omitted this will be set to the namespace of the object that is being reconciled.
+</ParamField>
+
+### dcrClientTypeRefs
+
+<ParamField body="dcrClientTypeRefs[]" type="object">
+  DCRClientTypeRefs are the client types developers choose from when they request access to this product. Each names a TykPortalOAuthProvider in the same namespace and on the same OperatorContext, and one of its clientTypes by key. All entries name the same provider. Set it exactly when dcrEnabled is true. The product is written once every provider named here is Ready; until then it reports ResolvedRefs=False. Renaming a client type in its provider is not a change here. Client types attached to the product in the Portal by hand are removed.
+</ParamField>
+
+<ParamField body="dcrClientTypeRefs[].key" type="string" required>
+  Key is the key of one of that provider's clientTypes.
+</ParamField>
+
+<ParamField body="dcrClientTypeRefs[].oauthProviderName" type="string" required>
+  OAuthProviderName is the name of the TykPortalOAuthProvider.
+</ParamField>
+
+### logo
+
+<ParamField body="logo" type="object">
+  Logo is the product logo.
+</ParamField>
+
+<ParamField body="logo.configMapRef" type="object">
+  ConfigMapRef reads the image from a ConfigMap key.
+</ParamField>
+
+<ParamField body="logo.configMapRef.key" type="string" required>
+  Key in the ConfigMap's binaryData. A key found only in data is read as text.
+</ParamField>
+
+<ParamField body="logo.configMapRef.name" type="string" required>
+  Name of the ConfigMap.
+</ParamField>
+
+<ParamField body="logo.inline" type="object">
+  Inline holds the image in the resource.
+</ParamField>
+
+<ParamField body="logo.inline.data" type="string" required>
+  Data is the image, base64 encoded. It is limited to 256 KiB of base64 text (about 192 KiB of image) to keep the resource small; use configMapRef for larger images.
+</ParamField>
+
+<ParamField body="logo.inline.fileName" type="string" required>
+  FileName is the name Portal stores the image under. Portal checks the format by its extension: .jpg, .jpeg, .png, .gif, .bmp, .tif or .tiff.
+</ParamField>
+
+### preview
+
+<ParamField body="preview" type="object">
+  Preview is the image shown for the product in the catalogue.
+</ParamField>
+
+<ParamField body="preview.configMapRef" type="object">
+  ConfigMapRef reads the image from a ConfigMap key.
+</ParamField>
+
+<ParamField body="preview.configMapRef.key" type="string" required>
+  Key in the ConfigMap's binaryData. A key found only in data is read as text.
+</ParamField>
+
+<ParamField body="preview.configMapRef.name" type="string" required>
+  Name of the ConfigMap.
+</ParamField>
+
+<ParamField body="preview.inline" type="object">
+  Inline holds the image in the resource.
+</ParamField>
+
+<ParamField body="preview.inline.data" type="string" required>
+  Data is the image, base64 encoded. It is limited to 256 KiB of base64 text (about 192 KiB of image) to keep the resource small; use configMapRef for larger images.
+</ParamField>
+
+<ParamField body="preview.inline.fileName" type="string" required>
+  FileName is the name Portal stores the image under. Portal checks the format by its extension: .jpg, .jpeg, .png, .gif, .bmp, .tif or .tiff.
+</ParamField>
+
+### providerRef
+
+<ParamField body="providerRef" type="object">
+  ProviderRef names a TykPortalProvider in the same namespace and on the same OperatorContext. The product is written under that provider's Portal id once the provider is in the Portal and Synced at its current generation; until then, and while the provider is being deleted, it reports ResolvedRefs=False with reason RefNotReady. A provider on another OperatorContext gives RefNotPermitted. The provider's delete waits until no product written under it remains. Immutable.
+</ParamField>
+
+<ParamField body="providerRef.name" type="string" required>
+  Name of the referenced object.
+</ParamField>
+
+## TykPortalProvider
+
+TykPortalProviderSpec defines the desired state of TykPortalProvider.
+
+### Top-Level Fields
+
+<ParamField body="dashboardURL" type="string" required>
+  DashboardURL is the Tyk Dashboard address the Portal imports policies from, as the Portal reaches it.
+</ParamField>
+
+<ParamField body="orgID" type="string" required>
+  OrgID is the Dashboard organisation the Portal imports from.
+</ParamField>
+
+<ParamField body="policiesTags[]" type="string" required>
+  PoliciesTags selects the Dashboard policies the Portal imports as products and plans: every policy with one of these tags. Each tag may be used by one TykPortalProvider only. Immutable, because the Portal unpublishes the products and plans of a removed tag.
+</ParamField>
+
+<ParamField body="gateway" type="string">
+  Gateway is the Gateway address the Portal shows developers.
+</ParamField>
+
+<ParamField body="insecureSkipVerify" type="boolean">
+  InsecureSkipVerify turns off TLS verification of the Dashboard connection.
+</ParamField>
+
+### dashboardKeySecretRef
+
+<ParamField body="dashboardKeySecretRef" type="object" required>
+  DashboardKeySecretRef names the Secret key holding the Dashboard API key the Portal uses. The key is never written to status, events or logs. A changed key is pushed to the Portal.
+</ParamField>
+
+<ParamField body="dashboardKeySecretRef.key" type="string" required>
+  Key in the Secret's data.
+</ParamField>
+
+<ParamField body="dashboardKeySecretRef.name" type="string" required>
+  Name of the Secret.
+</ParamField>
+
+### contextRef
+
+<ParamField body="contextRef" type="object">
+  Context names the OperatorContext that holds the Developer Portal address and token (portal_url and portal_auth). It defaults to the resource's own namespace; an OperatorContext in another namespace may be used only when it carries the label tyk.tyk.io/allow-cross-namespace: "true". Immutable.
+</ParamField>
+
+<ParamField body="contextRef.name" type="string" required>
+  k8s resource name
+</ParamField>
+
+<ParamField body="contextRef.namespace" type="string">
+  The k8s namespace of the resource being targeted. When omitted this will be set to the namespace of the object that is being reconciled.
+</ParamField>
+
+### deletionPolicy
+
+<ParamField body="deletionPolicy" type="object">
+  DeletionPolicy says what happens to other objects when this resource is deleted, with one field per kind of object (decision 0022).
+</ParamField>
+
+<ParamField body="deletionPolicy.securityPolicies" type="string">
+  SecurityPolicies says what happens to SecurityPolicy resources whose tags match policiesTags when this resource is deleted, because the Portal then deletes their Dashboard policies. Reject keeps this resource while such a SecurityPolicy exists. Restore deletes the provider and puts the policies back. Cascade deletes those SecurityPolicy resources in this namespace, and restores and labels the ones in other namespaces. When unset, the operator setting TYK_OPERATOR_PORTAL_PROVIDERDELETIONPOLICY applies, and Reject when that is unset. **Allowed values:** `Restore`, `Reject`, `Cascade`.
+</ParamField>
+
+## TykPortalTeam
+
+TykPortalTeamSpec defines the desired state of TykPortalTeam.
+
+### Top-Level Fields
+
+<ParamField body="displayName" type="string" required>
+  DisplayName is the team's name in the Portal, sent as written. The Portal keeps names unique within an organisation, comparing case and spaces exactly: a name another team of the organisation holds is reported with reason NameConflict. A change renames the team.
+</ParamField>
+
+<ParamField body="organisationID" type="string">
+  OrganisationID is the Organisation's custom id in the Portal (not its numeric id), for an organisation the operator does not manage. Immutable.
+</ParamField>
+
+### contextRef
+
+<ParamField body="contextRef" type="object">
+  Context names the OperatorContext that holds the Developer Portal address and token (portal_url and portal_auth). Only with organisationID; with organisationRef the team uses the organisation's. It defaults to the resource's own namespace; an OperatorContext in another namespace may be used only when it carries the label tyk.tyk.io/allow-cross-namespace: "true". Unset means the operator's default connection. Immutable.
+</ParamField>
+
+<ParamField body="contextRef.name" type="string" required>
+  k8s resource name
+</ParamField>
+
+<ParamField body="contextRef.namespace" type="string">
+  The k8s namespace of the resource being targeted. When omitted this will be set to the namespace of the object that is being reconciled.
+</ParamField>
+
+### deletionPolicy
+
+<ParamField body="deletionPolicy" type="object">
+  DeletionPolicy says what happens to the Portal team when this resource is deleted. The Portal does not move the members of a deleted team to the Default team (TT-19542).
+</ParamField>
+
+<ParamField body="deletionPolicy.portal" type="string">
+  Portal is Delete (the default when unset) or Orphan. Orphan removes the finalizer without calling the Portal and leaves the Portal record in place; applying the same resource again, in this or another cluster, takes that record over. Set Orphan only for a cluster migration, and remove it afterwards. **Allowed values:** `Delete`, `Orphan`.
+</ParamField>
+
+### organisationRef
+
+<ParamField body="organisationRef" type="object">
+  OrganisationRef names a TykPortalOrganisation in the same namespace. The team is written once that organisation is in the Portal, through its connection (its contextRef, or the operator's default). Immutable.
+</ParamField>
+
+<ParamField body="organisationRef.name" type="string" required>
+  Name of the referenced object.
 </ParamField>
 
 ## TykRuleset
