@@ -900,36 +900,65 @@ Section to manage dashboard host names and domains
 ENV: <b>TYK_DB_HOSTCONFIG_ENABLEHOSTNAMES</b><br />
 Type: `bool`<br />
 
-The Tyk Dashboard can bind the Dashboard application to a specific domain name. Enable this option to have the Dashboard only allow access on a specific domain and 404 on any other host access (not recommended).
+Adds the value set in `hostname` as a domain of the Dashboard application.
+Requests with any other `Host` header, such as an IP address or `localhost`, also reach the Dashboard application,
+unless `use_strict_hostmatch` is `true`.
+When `false` (the default), the value set in `hostname` plays no part in routing,
+and requests reach the Dashboard application whatever their `Host` header.
+
+For Classic Portal users: when `true`, each portal domain (`portal_domains` entries and Organisation `cname` values)
+is routed to its portal. When `false`, the Classic Portal is served on the same address as the Dashboard application.
 
 ### host_config.disable_org_slug_prefix
 ENV: <b>TYK_DB_HOSTCONFIG_DISABLEORGSLUGPREFIX</b><br />
 Type: `bool`<br />
 
-By default, for developer portal, Tyk will add orgID prefix. Set to `true` if you have single tenant application or each portal on separate domain.
+When `override_hostname` is set, API URLs start with the Organisation's slug (`<slug>.<hostname>`) by default.
+The slug is the Organisation's `owner_slug` value, set when the Organisation is created.
+Set this to `true` to leave the slug out.
+
+For Classic Portal users: portal URLs and routes include the Organisation ID (`/<orgID>/...`) by default.
+Set this to `true` if you have a single tenant installation or each portal on a separate domain.
+Portal URLs then omit the Organisation ID, and the portal shows the first Organisation.
 
 ### host_config.hostname
 ENV: <b>TYK_DB_HOSTCONFIG_HOSTNAME</b><br />
 Type: `string`<br />
 
-The hostname to bind the Dashboard to. This must be a proper hostname and not localhost.
+A domain of the Dashboard application, used when `enable_host_names` is `true`.
+When `use_strict_hostmatch` is `true`, requests with this `Host` header are the only ones that reach the Dashboard application.
+This must be a proper hostname and not `localhost`.
 
 ### host_config.override_hostname
 ENV: <b>TYK_DB_HOSTCONFIG_GATEWAYHOSTNAME</b><br />
 Type: `string`<br />
 
-Set this value to whatever hostname your **Tyk Gateway** is running on.
+The Gateway hostname that the Dashboard uses to build the public API URLs that it shows and returns,
+in the form `<hostname><path>`.
+
+When the Organisation has a slug (`owner_slug`, a short identifier set when the Organisation is created)
+the hostname is prefixed with it (`<slug>.<hostname>`) unless `disable_org_slug_prefix` is `true`.
+An API that has a custom domain keeps that domain.
+When empty, API URLs use the Tyk API address (`tyk_api_config`).
+If `enable_host_names` is `false` and the Organisation has a domain enabled (`cname_enabled` and `cname`),
+API URLs use that domain instead.
+
+<Note>
+
+The environment variable for this option is `TYK_DB_HOSTCONFIG_GATEWAYHOSTNAME`, which does not match the config file field `override_hostname`.
+</Note>
 
 ### host_config.portal_domains
 ENV: <b>TYK_DB_HOSTCONFIG_PORTALDOMAINS</b><br />
 Type: `map[string]string`<br />
 
-It is possible to hard-code portal domains (these override settings set by the Dashboard for routing purposes).
+For Classic Portal users: hard-codes portal domains, as a map of domain to Organisation ID.
+Entries take effect when `enable_host_names` is `true`, and override the domains set for the Organisation in the Dashboard.
 
 Example:
 ```
 "portal_domains": {
-.  "portal.com": "<orgID>"
+  "portal.com": "<orgID>"
 }
 ```
 
@@ -950,6 +979,20 @@ ENV: <b>TYK_DB_HOSTCONFIG_SECURECOOKIES</b><br />
 Type: `bool`<br />
 
 This enables HTTPS “secure” cookies.
+
+### host_config.use_strict_hostmatch
+ENV: <b>TYK_DB_HOSTCONFIG_USESTRICT</b><br />
+Type: `bool`<br />
+
+Restricts the Dashboard application to the value set in `hostname` when `enable_host_names` is `true`.
+When `false` (the default), requests with any other `Host` header, such as an IP address or `localhost`, also reach it.
+When `true`, those requests receive a 404.
+The `Host` header is normally the domain or IP address in the request URL, but a proxy or load balancer
+in front of the Dashboard can change it.
+This option has no effect when `enable_host_names` is `false`.
+
+For Classic Portal users: portal domains (`portal_domains` entries and Organisation `cname` values)
+are still served when this option is `true`.
 
 ### http_server_options
 This section is reserved for settings relating to the HTTP server that powers the Dashboard.
@@ -1011,6 +1054,20 @@ More info: https://github.com/golang/go/issues/45430.
 
 Deprecated: PreferServerCipherSuites is ignored.
 
+### legacy_tls_defaults
+ENV: <b>TYK_DB_LEGACYTLSDEFAULTS</b><br />
+Type: `bool`<br />
+
+Keeps the TLS defaults that Tyk Dashboard used before it was built with Go 1.27. It applies to TLS connections that do not set a minimum TLS version or cipher suites.
+When `true`, the Tyk Dashboard listener accepts TLS 1.0 and TLS 1.1. The listener and the outgoing connections also offer the 3DES and RSA key exchange cipher suites. The outgoing connections are to the Tyk Gateway API, Redis, MongoDB, PostgreSQL, MySQL, the Vault, Consul, AWS Secrets Manager, and Azure Key Vault KV stores, LDAP, SMTP, Tyk Identity Broker, webhooks, dynamic client registration, and other HTTPS calls.
+
+Default: `false`
+
+<Note>
+
+TLS 1.0, TLS 1.1, 3DES, and RSA key exchange are not secure. Set this to `true` only while you update clients and upstream services that do not support TLS 1.2 or later.
+</Note>
+
 ### security
 This section controls login limits for both the Dashboard and the Developer Portal. The path for you audit log is also set here.
 
@@ -1054,7 +1111,10 @@ Set to `true` to allow the Tyk Dashboard login to ignore the host from the `X-Fo
 ENV: <b>TYK_DB_SECURITY_AUDITLOGPATH</b><br />
 Type: `string`<br />
 
-This sets the path to your audit log and enables audit with default settings. It will log all user actions and response statuses to it. Security information such as passwords are not logged.
+Set the absolute path to the audit log file. If the audit log file does not exist, Tyk Dashboard creates it.
+When you set this value, Tyk Dashboard enables the audit log with default settings and writes all user actions and response statuses to this file.
+The parent directory must exist and be writable. If the path is a directory or its parent does not exist, Tyk Dashboard starts and logs an error but does not write audit records.
+This setting overrides `audit.path` when both are set
 
 ### security.user_password_max_days
 ENV: <b>TYK_DB_SECURITY_USERPASSWORDMAXDAYS</b><br />
@@ -1411,7 +1471,9 @@ Format of audit log file. Possible values are `json` and `text` (text is default
 ENV: <b>TYK_DB_AUDIT_PATH</b><br />
 Type: `string`<br />
 
-Path to the audit log
+Set the absolute path to the audit log file. If the audit log file does not exist, Tyk Dashboard creates it.
+The parent directory must exist and be writable. If the path is a directory or its parent does not exist, Tyk Dashboard starts and logs an error but does not write audit records.
+`security.audit_log_path` overrides `audit.path` when both are set
 
 ### audit.detailed_recording
 ENV: <b>TYK_DB_AUDIT_DETAILEDRECORDING</b><br />
@@ -1442,7 +1504,7 @@ Enable support for users with the same email for multiple organizations
 ENV: <b>TYK_DB_HEALTHCHECKENDPOINTNAME</b><br />
 Type: `string`<br />
 
-Health check endpoint name. Default: /health
+The name of the liveness endpoint (default: "hello").
 
 ### edge_endpoints
 ENV: <b>TYK_DB_EDGEENDPOINTS</b><br />
@@ -1600,8 +1662,8 @@ Defaults to `false`.
 ENV: <b>TYK_DB_LOGFORMAT</b><br />
 Type: `string`<br />
 
-You can now configure the log format to be either the standard or json format
-If not set or left empty, it will default to `standard`.
+Configure the log format to be the "legacy", "json" or "text" format.
+If not set, left empty, or set to another value, it defaults to `text`.
 
 ### log_level
 ENV: <b>TYK_DB_LOGLEVEL</b><br />
@@ -1616,6 +1678,12 @@ ENV: <b>TYK_DB_ALLOWUNSAFEPOLICYIDS</b><br />
 Type: `bool`<br />
 
 AllowUnsafePolicyIds allows the use of non-standard characters in policy identifiers (default: false). The standard characters are alphanumeric characters plus underscore (_), hyphen (-), dot (.) and tilde (~). The use of other characters in IDs can cause unpredictable behavior and is not recommended.
+
+### allow_nameless_policies
+ENV: <b>TYK_DB_ALLOWNAMELESSPOLICIES</b><br />
+Type: `bool`<br />
+
+AllowNamelessPolicies restores the legacy behaviour of accepting a policy with a missing or empty name through the Dashboard API (default: false). It is a temporary compatibility setting and is not recommended: with it set, a second nameless policy in an organisation is rejected as a duplicate, and an update that leaves out the name blanks the stored name.
 
 ### allow_unsafe_api_ids
 ENV: <b>TYK_DB_ALLOWUNSAFEAPIIDS</b><br />
@@ -1647,4 +1715,10 @@ ENV: <b>TYK_DB_ALLOWUNSAFEBODYTRANSFORMTEMPLATEPATHS</b><br />
 Type: `bool`<br />
 
 AllowUnsafeBodyTransformTemplatePaths disables endpoint body transform template path validation by the Dashboard. This is provided for compatibility with legacy API definitions containing potentially unsafe template paths (default: false).
+
+### allow_unsafe_idp_missing_issuer
+ENV: <b>TYK_DB_ALLOWUNSAFEIDPMISSINGISSUER</b><br />
+Type: `bool`<br />
+
+AllowUnsafeIDPMissingIssuer allows client IdP records to omit the `issuer` field. It exists for compatibility with legacy records that predate `issuer` becoming mandatory. Not recommended for production use. The Gateway has a matching flag of its own: a record saved here without an issuer is trusted only if the Gateway's `allow_unsafe_idp_missing_issuer` is also enabled (default: false).
 

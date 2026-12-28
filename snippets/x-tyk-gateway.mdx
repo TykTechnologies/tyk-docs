@@ -24,7 +24,19 @@ ErrorOverrides contains the configurations for error response customization.
 Info contains the main metadata for the API definition.
 
 **Field: `id` (`string`)**
-ID is the unique identifier of the API within Tyk.
+ID is the unique identifier of the API within Tyk, used to identify it in
+requests to the Tyk Gateway API and Tyk Dashboard API. It can contain only
+`a-z`, `A-Z`, `0-9`, `.`, `_`, `-` and `~`, and must contain at least one
+letter or digit. Tyk Gateway and Tyk Dashboard reject any other value with
+`400 Bad Request`, unless `allow_unsafe_api_ids` is enabled in their
+configuration.
+
+Tyk Dashboard also accepts the database ID (`dbId`) of an API in place of
+its API ID. If a custom API ID is exactly 24 hexadecimal characters, for
+example `3f32f827a4eb4457a2e3309a`, the Tyk Dashboard API treats it as a
+database ID, so you can't use it to read, update or delete the API. Don't
+use API IDs in this format.
+
 
 Tyk classic API definition: `api_id`.
 
@@ -673,17 +685,20 @@ this path, on the port that Tyk is configured to run on and processes
 these accordingly.
 
 **Field: `value` (`string`)**
-Value is the value of the listen path e.g. `/api/` or `/` or `/httpbin/`.
+Value is the listen path, for example `/api/` or `/`. It must start with
+a slash (`/`). Tyk Dashboard rejects a listen path without a leading slash,
+and Tyk Gateway adds a missing leading slash when it loads the API.
+See [Request Matching](/getting-started/key-concepts/url-matching) for how
+Tyk Gateway matches requests to the listen path.
+
 
 Tyk classic API definition: `proxy.listen_path`.
 
 **Field: `strip` (`boolean`)**
-Strip removes the inbound listen path (as accessed by the client) when generating the outbound request for the upstream service.
-
-For example, consider the scenario where the Tyk base address is `http://acme.com/`, the listen path is `example/` and the upstream URL is `http://httpbin.org/`:
-
-- If the client application sends a request to `http://acme.com/example/get` then the request will be proxied to `http://httpbin.org/example/get`
-- If stripListenPath is set to `true`, the `example` listen path is removed and the request would be proxied to `http://httpbin.org/get`.
+Strip removes the listen path from the request path before Tyk Gateway
+forwards the request to the upstream service. See
+[Request Forwarding](/planning-for-production/ensure-high-availability/load-balancing#the-upstream-target)
+for an example.
 
 
 Tyk classic API definition: `proxy.strip_listen_path`.
@@ -1117,6 +1132,15 @@ ClientCredentials holds the configuration for OAuth2 Client Credentials flow.
 
 **Field: `password` ([PasswordAuthentication](#passwordauthentication))**
 PasswordAuthentication holds the configuration for upstream OAauth password authentication flow.
+
+**Field: `jwtBearer` ([UpstreamOAuthJWTBearer](#upstreamoauthjwtbearer))**
+JWTBearer holds the configuration for the upstream OAuth2 JWT Bearer grant (RFC 7523).
+Tyk mints a JWT signed with RS256 using the private key of the certificate `certId`,
+exchanges it at `tokenUrl` for an access token and sends that token to the upstream.
+Available only for Tyk OAS APIs.
+
+
+Tyk classic API definition: N/A.
 
 ### **UpstreamRequestSigning**
 
@@ -1731,6 +1755,33 @@ Scopes specifies optional requested permissions.
 
 **Field: `extraMetadata` (`[]string`)**
 ExtraMetadata holds the keys that we want to extract from the token and pass to the upstream.
+
+### **UpstreamOAuthJWTBearer**
+
+UpstreamOAuthJWTBearer holds the configuration for the upstream OAuth2 JWT Bearer grant (RFC 7523).
+
+**Field: `header` ([AuthSource](#authsource))**
+Header holds the configuration for the custom header to be used for OAuth authentication.
+
+**Field: `tokenUrl` (`string`)**
+TokenURL is the token endpoint of the authorization server.
+
+**Field: `certId` (`string`)**
+CertID is the ID of the certificate in the Tyk certificate store whose RSA private key
+is used to sign the JWT (RS256).
+
+**Field: `issuer` (`string`)**
+Issuer is the `iss` claim of the JWT (for Salesforce: the Connected App consumer key).
+
+**Field: `subject` (`string`)**
+Subject is the `sub` claim of the JWT (for Salesforce: the username).
+
+**Field: `audience` (`string`)**
+Audience is the `aud` claim of the JWT (for Salesforce: https://login.salesforce.com).
+
+**Field: `expiresIn` ([ReadableDuration](#readableduration))**
+ExpiresIn is the lifetime of the signed JWT, e.g. "2m". Defaults to 2m when unset.
+Some authorization servers cap it (Salesforce requires `exp` within 3 minutes).
 
 ### **Provider**
 
@@ -2987,6 +3038,81 @@ tokens are exchanged at the matched provider's IdP for a
 backend-audienced token before being forwarded upstream. See
 OAuth2TokenExchange for the full configuration contract.
 
+### **OAuth2ActorClientCredentials**
+
+OAuth2ActorClientCredentials drives the OAuth2 client_credentials flow Tyk
+uses to mint a gateway-as-actor token. The acquired token is cached for its
+own lifetime. ClientSecret accepts env://, secrets://, vault://, consul://.
+
+**Field: `tokenEndpoint` (`string`)**
+TokenEndpoint is the IdP token endpoint used to mint the actor token.
+
+**Field: `clientId` (`string`)**
+ClientID is the OAuth2 client identifier the gateway presents when
+acquiring its own actor token.
+
+**Field: `clientSecret` (`string`)**
+ClientSecret accepts env://, secrets://, vault:// and consul:// prefixes.
+
+**Field: `scopes` (`[]string`)**
+Scopes are requested on the client-credentials call that mints the
+actor token.
+
+### **OAuth2ActorHeader**
+
+OAuth2ActorHeader pulls the actor token from a request header presented by
+the upstream caller. Strip defaults true (don't leak to backend); Required
+defaults true (no silent fallback to impersonation).
+
+**Field: `name` (`string`)**
+Name is the request header name. Defaults to "X-Actor-Token".
+
+**Field: `strip` (`boolean`)**
+Strip removes the header from the proxied request. Defaults true.
+
+**Field: `required` (`boolean`)**
+Required rejects requests missing the header. Defaults true.
+
+### **OAuth2ActorStatic**
+
+OAuth2ActorStatic carries a pre-configured static actor token. Testing only —
+static tokens don't rotate. Token accepts env://, secrets://, vault://, consul://.
+
+**Field: `token` (`string`)**
+Token is a fixed actor token sent verbatim on every exchange. Testing
+only - it does not refresh and will fail once the token expires.
+
+### **OAuth2ActorToken**
+
+OAuth2ActorToken describes how Tyk obtains the actor token sent on the
+exchange request. Exactly one source sub-block is used, selected by Source.
+
+**Field: `source` (`string`)**
+Source: client_credentials | header | static.
+
+**Field: `actorTokenType` (`string`)**
+ActorTokenType is the RFC 8693 token-type URN advertised for the actor
+token. Empty defaults to urn:ietf:params:oauth:token-type:access_token,
+the interoperable choice (PingOne/PingAM reject :jwt on the actor token).
+Operators targeting an RFC-strict IdP may set :jwt. Not surfaced in the UI.
+
+**Field: `clientCredentials` ([OAuth2ActorClientCredentials](#oauth2actorclientcredentials))**
+ClientCredentials — used when Source=="client_credentials".
+
+**Field: `header` ([OAuth2ActorHeader](#oauth2actorheader))**
+Header — used when Source=="header".
+
+**Field: `static` ([OAuth2ActorStatic](#oauth2actorstatic))**
+Static — used when Source=="static". Testing only.
+
+**Field: `requireMayAct` (`boolean`)**
+RequireMayAct makes the gateway verify, when true, that the inbound
+subject token carries a `may_act` claim (RFC 8693 §4.4) authorizing the
+configured actor BEFORE calling the IdP — a clear 403 instead of an
+opaque IdP rejection. Defaults false: the IdP is the authoritative
+enforcement point, and multi-hop/central-policy tokens (e.g. PingFederate
+TEPP) may legitimately carry no `may_act`.
+
 ### **OAuth2ClientAuth**
 
 OAuth2ClientAuth describes how Tyk authenticates to the IdP token endpoint.
@@ -3024,6 +3150,15 @@ Audience is the default target audience requested for the exchanged token.
 **Field: `scopes` (`[]string`)**
 Scopes is the default set of scopes requested for the exchanged token.
 
+**Field: `resources` (`[]string`)**
+Resources are the RFC 8707 resource indicators sent as repeated `resource`
+parameters. Values are sent as configured: RFC 8707 expects absolute URIs,
+but IdPs such as ADFS or Azure AD v1 take a non-URI value (an application
+ID), so any non-empty value without whitespace, control characters or a
+fragment (`#`) is accepted. When empty, the audience is sent as the
+resource only if it is an absolute http(s) URL without a fragment.
+Not allowed on a jwt-bearer provider, whose grant has no resource parameter.
+
 ### **OAuth2Exchange**
 
 OAuth2Exchange is the per-operation audience/scopes override for token exchange.
@@ -3043,6 +3178,13 @@ Audience is the target audience requested for this operation's exchanged token.
 **Field: `scopes` (`[]string`)**
 Scopes is the explicit scope list for this operation; when empty the scopes
 are inferred from the operation's security: requirement (RFC 8693 §4.5.5).
+
+**Field: `resources` (`[]string`)**
+Resources are the RFC 8707 resource indicators for this operation; when
+non-empty they replace the provider's defaultTarget.resources. Values
+follow the same rules as defaultTarget.resources. Ignored when the request
+is served by a jwt-bearer provider, and rejected when every provider is
+jwt-bearer.
 
 ### **OAuth2ExchangeCache**
 
@@ -3200,14 +3342,22 @@ client to the IdP on the exchange call.
 DefaultTarget is the fallback target (audience + scopes) used
 when the matched operation has no per-op exchange override.
 
+**Field: `actorToken` ([OAuth2ActorToken](#oauth2actortoken))**
+ActorToken makes exchange requests carry `actor_token` when set
+(RFC 8693 delegation intent). When omitted, requests carry only
+`subject_token` (impersonation); removing the block reverts to
+impersonation with no migration.
+
 **Field: `timeout` (`string`)**
 Timeout caps each call to TokenEndpoint. Uses Tyk's ReadableDuration ("5s", "100ms").
 Defaults to 15s when unset.
 
 **Field: `customParams` (`map[string]string`)**
 CustomParams are extra form parameters appended to the exchange request.
-Keys in oauth2ReservedExchangeFormKeys are rejected at API-load time.
-Values accept env://, secrets://, vault://, consul:// prefixes.
+Keys in oauth2ReservedExchangeFormKeys are rejected at API-load time;
+requested_token_type is one of them (the token-exchange grant always asks
+for an access token). Values accept env://, secrets://, vault://, consul://
+prefixes.
 
 **Field: `cache` ([OAuth2ExchangeCache](#oauth2exchangecache))**
 Cache controls Redis-backed caching of exchanged tokens for this provider.
@@ -3377,6 +3527,17 @@ RateLimitEndpoint carries same settings as RateLimit but for endpoints.
 
 Type defined as `RateLimit`, see [RateLimit](#ratelimit) definition.
 
+### **RemoteMCPToolCollision**
+
+RemoteMCPToolCollision is an override whose final name is also the name of
+an upstream tool that has no override of its own.
+
+**Field: `Name` (`string`)**
+Name is the name both tools would be exposed under.
+
+**Field: `Source` (`string`)**
+Source is the upstream tool the override renames to Name.
+
 ### **RequestSizeLimit**
 
 RequestSizeLimit limits the maximum allowed size of the request body in bytes.
@@ -3530,6 +3691,27 @@ Enabled activates Method Transform for the given path and method.
 **Field: `toMethod` (`string`)**
 ToMethod is the http method value to which the method of an incoming request will be transformed.
 
+### **TykMCPAggregator**
+
+TykMCPAggregator configures an MCP proxy that serves the combined tool
+catalogue of other MCP proxies loaded on the same gateway.
+
+**Field: `upstreams` ([[]TykMCPAggregatorUpstream](#tykmcpaggregatorupstream))**
+Upstreams lists the aggregated MCP proxies.
+
+### **TykMCPAggregatorUpstream**
+
+TykMCPAggregatorUpstream references one aggregated MCP proxy.
+
+**Field: `apiId` (`string`)**
+APIID is the ID of the aggregated MCP proxy.
+
+**Field: `alias` (`string`)**
+Alias prefixes the aggregated proxy's tool names as `<alias>__<tool>`.
+
+**Field: `tools` (`[]string`)**
+Tools selects tools of the aggregated proxy. Omitted means all tools.
+
 ### **TykMCPServer**
 
 TykMCPServer configures a REST-as-MCP proxy's caller-facing primitive view.
@@ -3611,6 +3793,10 @@ Path selects a source REST operation by OAS path template.
 
 **Field: `method` (`string`)**
 Method selects a source REST operation by HTTP method.
+
+**Field: `toolName` (`string`)**
+ToolName selects an upstream tool by name on a remote MCP proxy. It is
+mutually exclusive with the REST selectors above.
 
 ### **URLRewrite**
 

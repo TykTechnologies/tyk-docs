@@ -1,0 +1,494 @@
+---
+title: "Manage Products, Plans and Catalogues With Tyk Operator"
+description: "Manage Providers, Products, Plans and Catalogues in Tyk Developer Portal with the TykPortalProvider, TykPortalProduct, TykPortalPlan and TykPortalCatalogue resources."
+keywords: "Tyk Operator, Developer Portal, TykPortalProvider, TykPortalProduct, TykPortalPlan, TykPortalCatalogue, GitOps"
+sidebarTitle: "Manage Products, Plans and Catalogues"
+type: concept
+---
+
+## Introduction
+
+This page describes the four resources that publish APIs and MCP proxies in Tyk Developer Portal:
+
+1. `TykPortalProvider` connects the Portal to a Tyk Dashboard.
+2. `TykPortalProduct` declares a Product.
+3. `TykPortalPlan` declares an access Plan.
+4. `TykPortalCatalogue` publishes Products and Plans to API Consumers.
+
+A Product and a Plan belong to a Provider. A Catalogue publishes them.
+
+<Note>
+Available from Tyk Operator 1.7.0 and Tyk Developer Portal 1.21.0.
+</Note>
+
+Before you create these resources, [connect Tyk Operator to the Portal](/portal/operator/how-to-connect-operator-to-portal). This gives you an `OperatorContext`. Each resource names it in `contextRef`, and you cannot add, remove or change it later.
+
+## Providers
+
+A [Provider](/portal/api-provider) is the connection between the Portal and one Tyk Dashboard, configured using the `TykPortalProvider` kind:
+
+```yaml expandable
+apiVersion: v1
+kind: Secret
+metadata:
+  name: portal-dashboard-key
+stringData:
+  key: <dashboard-api-key>
+---
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalProvider
+metadata:
+  name: main
+spec:
+  contextRef:
+    name: pro-with-portal
+  dashboardURL: http://dashboard-svc-tyk-cp-tyk-dashboard.tyk-cp.svc:3000
+  orgID: <dashboard-organisation-id>
+  dashboardKeySecretRef:
+    name: portal-dashboard-key
+    key: key
+  policiesTags:
+    - portal
+```
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `dashboardURL` | Yes | The address of Tyk Dashboard as the Portal reaches it. This can differ from the address that Tyk Operator uses to [manage Dashboard resources](/api-management/automations/operator). |
+| `orgID` | Yes | The ID of the **Dashboard Organisation** that the Portal accesses. It is not a Portal Organisation. |
+| `dashboardKeySecretRef` | Yes | The `name` of a Secret and the `key` in it that holds the Dashboard API key. See [Tyk Dashboard Access](#tyk-dashboard-access). |
+| `policiesTags` | Yes | The [Policy tags](#policy-tags) that the Portal uses to identify its Policies on Tyk Dashboard. |
+| `gateway` | No | The Gateway address that the Portal shows to API Consumers as the baseline URL. |
+| `insecureSkipVerify` | No | Set to `true` to turn off TLS verification of the Dashboard connection. Use it for testing only. |
+| `deletionPolicy` | No | What happens to matching `SecurityPolicy` resources when you delete the Provider. See [Delete a Provider](/portal/operator/delete-and-move-resources#delete-a-provider). |
+
+### Tyk Dashboard Access
+
+The Portal needs access to the Tyk Dashboard API. Set `dashboardURL` and a Dashboard API key for the Provider. Tyk Operator reads the key only from a Secret reference. The key never appears in the spec, the status, events, logs or errors. When the Secret changes, Tyk Operator sends the new key to the Portal.
+
+### Policy Tags
+
+The Portal adds the tags in `policiesTags` to the Policies that it creates in Tyk Dashboard. It also [imports every Policy](/portal/api-provider#synchronizing-developer-portal-with-providers) that carries one of them.
+
+`policiesTags` has these rules:
+
+- It is a required field.
+- It can hold up to 50 tags. A tag has a maximum of 255 characters and cannot be only spaces.
+- Tyk Operator sends the tags to the Portal unchanged. Neither the Portal nor Tyk Dashboard restricts the characters of a Policy tag.
+- The Portal matches a tag exactly, and the match is case-sensitive.
+- Do not use a comma in a tag. The Admin Portal edits the tags as a comma-separated list. It splits a tag at each comma when you save the Provider.
+- One tag is enough. Use more than one tag only to import existing Policies that carry other tags, for example while you migrate.
+- It is immutable. To change the tags, create a new Provider and delete the old one. Deleting the old Provider deletes its Products and Plans, their Dashboard Policies, and the keys issued under them.
+
+<Warning>
+  **Do not** add these tags to Policies that you create directly in Tyk Dashboard, for example with a [SecurityPolicy](/tyk-stack/tyk-operator/create-an-api#add-a-security-policy-to-your-api) resource. The Portal imports them as Products and Plans that Tyk Operator does not manage. It also deletes them when you delete the Provider. See [Delete a Provider](/portal/operator/delete-and-move-resources#delete-a-provider).
+</Warning>
+
+### Provider Status
+
+Tyk Operator reports three conditions of a Provider, indicating its status as follows:
+
+| Condition | `True` when |
+| :--- | :--- |
+| `Synced` | The Portal accepted the current spec, which is the last create or update that Tyk Operator sent. |
+| `DashboardConnected` | The Portal reports that its last synchronization reached the Dashboard. This is independent of the spec. |
+| `Ready` | `Synced` and `DashboardConnected` are both `True`. |
+
+`kubectl get tykportalproviders` shows them as `READY`, `SYNCED` and `DASHBOARD`.
+
+
+### Synchronize a Provider
+
+A synchronization is a run in which the Portal reads the Policies of the Dashboard that carry the Provider's Policy tags, and checks the connection. The Portal runs one when it creates or updates a Provider, and at the interval that [PORTAL_REFRESHINTERVAL](/product-stack/tyk-enterprise-developer-portal/deploy/configuration#portal_refreshinterval) sets. The default is 10 minutes. Tyk Operator starts one only when you set the `tyk.tyk.io/sync-request` annotation to a new value.
+
+Request a synchronization when you do not want to wait for the next run, for example after you restore the Dashboard or replace the key. Set the annotation to a value that is new:
+
+```bash
+kubectl annotate tykportalprovider main tyk.tyk.io/sync-request="$(date +%s)" --overwrite
+```
+
+Tyk Operator runs one synchronization for each new value, and shows a failure in `DashboardConnected`. It does not retry. To try again, set another value.
+
+### Several Providers on One Dashboard
+
+You can create more than one Provider for the same Dashboard, for example one for each business unit. Each Product and Plan then belongs to the Provider of its unit.
+
+Give each Provider Policy tags that no other Provider uses. A Policy tag belongs to one Provider.
+
+The Helm chart installs a Kubernetes admission webhook. Tyk Operator checks the uniqueness of Policy tags across Providers using this webhook when applying a new Provider. The admission webhook can be turned off by setting `webhooks.enabled: false` in the Helm chart.
+
+If the new Provider shares a Policy tag with an existing Provider:
+
+- With the webhook on, Kubernetes refuses the new Provider.
+- With the webhook off, Kubernetes accepts the new Provider. Tyk Operator then sets `Ready=False` with the reason `TagConflict`, and sends nothing to the Portal for it. The Provider that already reached the Portal keeps the tag, or the older one if neither has.
+
+<Warning>
+**Do not** create a Provider without Policy tags, by any means. This includes the Admin Portal and the Portal API. A Provider without Policy tags imports every Policy from Tyk Dashboard, and so overlaps with every other Provider on that Dashboard.
+</Warning>
+
+## Products
+
+A [Product](/portal/api-products) is a package of API and MCP resources that delivers specific value to API Consumers. Rather than exposing raw API endpoints, a Product bundles related functionality with the documentation, access controls and business context that API Consumers need. API Consumers request access to a Product.
+
+`TykPortalProduct` declares a Product.
+
+For a Product that grants access to APIs or MCP proxies, the Portal creates a Policy in Tyk Dashboard. The Portal [owns this Policy](/portal/operator/overview#the-portal-owns-its-policies).
+
+Products that do not grant access to any APIs or MCP proxies are called [Documentation-Only Products](/portal/api-products/documentation-only-products). No Policy is created for these Products.
+
+```yaml expandable
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalProduct
+metadata:
+  name: payments
+spec:
+  contextRef:
+    name: pro-with-portal
+  providerRef:
+    name: main
+  isDocumentationOnly: false
+  apiRefs:
+    - kind: TykOasApiDefinition
+      name: payments-api
+  displayName: Payments
+  description: Card and bank payments.
+  content: |
+    <p>Take card and bank payments.</p>
+  tags:
+    - finance
+```
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `providerRef` | Unless `providerID` is set | The `TykPortalProvider` that the Product belongs to. Immutable. See [Product Provider](#product-provider). |
+| `isDocumentationOnly` | Yes | `true` for a Product that only shows documentation. See [Documentation-Only Products](#documentation-only-products). |
+| `apiRefs`, `apiIDs` | Unless `isDocumentationOnly` is `true` | The APIs and MCP proxies of the Product. See [APIs and MCP Proxies](#apis-and-mcp-proxies). |
+| `displayName` | No | The name that API Consumers see. |
+| `description` | No | The short description that the Catalogue shows. |
+| `content` | No | The long description on the page of the Product. It is HTML. |
+| `tags` | No | The Blog tags of the Product. See [Blog Tags](#blog-tags). |
+| `logo`, `preview` | No | The logo of the Product, and the image that the Catalogue shows for it. See [Images](#images). |
+| `dcrEnabled` | No | Turns on Dynamic Client Registration (DCR) for the Product. See [Dynamic Client Registration](#dynamic-client-registration). |
+| `dcrClientTypeRefs` | If `dcrEnabled` is `true` | The Client Profiles that are available to API Consumers if DCR is enabled. |
+| `providerID` | Unless `providerRef` is set | For a Provider that Tyk Operator does not manage. The Portal ID of the Provider. Immutable. See [Product Provider](#product-provider). |
+
+### Product Names
+
+Tyk Operator gives each Product an internal name, `<namespace>/<name>-<hash>`, and the Portal stores it. The hash is the first 8 characters of the SHA-256 hash of `<namespace>/<name>`. For example, `team-a/payments-0ea1910a`. The Admin Portal shows this name beside the display name. API Consumers see the `displayName` on the Live Portal.
+
+### Product Provider
+
+A Product belongs to one Provider. Link the Product to the Provider with `providerRef`, which must contain the name of a `TykPortalProvider` in the same namespace.
+
+When you delete the Provider, Tyk Operator holds the deletion until you have deleted all linked Products. See [Order of Deletion](/portal/operator/delete-and-move-resources#order-of-deletion).
+
+If Tyk Operator is not managing the Provider, there is no `TykPortalProvider`. The Product is linked using the Portal ID of the Provider, which is set in `providerID` instead of `providerRef`. When you delete such a Provider, the Portal deletes the linked Products without warning.
+
+Both fields are immutable.
+
+### Documentation-Only Products
+
+A [Documentation-Only Product](/portal/api-products/documentation-only-products) publishes documentation and grants no access. API Consumers can read its documentation, but they cannot request access or receive credentials.
+
+A `TykPortalProduct` states its type explicitly with `isDocumentationOnly`, which is required. Any other combination is refused:
+
+| `isDocumentationOnly` | `apiRefs` and `apiIDs` | Policy |
+| :--- | :--- | :--- |
+| `false` | At least one API or MCP proxy | The Portal creates a Policy. |
+| `true` | None | The Portal creates no Policy. |
+
+Tyk Operator does not manage Product documentation. Add the documentation to a Documentation-Only Product in the Admin Portal.
+
+`isDocumentationOnly` is immutable. To change the type, delete the resource and create it again. [Deleting a Product](/portal/operator/delete-and-move-resources) also deletes its Policy if it is not Documentation-Only.
+
+### APIs and MCP Proxies
+
+The APIs and MCP proxies of a Product are defined in Tyk Dashboard. The Product names them, and API Consumers get access to them through the Product.
+
+If Tyk Operator manages an API or MCP proxy, name its resource in `apiRefs`. Each entry refers to a resource in the same namespace as the Product, and has these fields:
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `kind` | Yes | The kind of the resource. |
+| `name` | Yes | The name of the resource. |
+
+The `kind` is one of these:
+
+| Kind | Use it for |
+| :--- | :--- |
+| `TykOasApiDefinition` | A Tyk OAS API. |
+| `TykMcpProxyDefinition` | An [MCP proxy](/product-stack/tyk-operator/mcp-proxy). |
+| `TykStreamsApiDefinition` | A [Tyk Streams](/api-management/event-driven-apis#configuration-options) API. |
+| `ApiDefinition` | A Tyk Classic API. |
+
+Each API or MCP proxy must meet these conditions:
+
+- It is in the Dashboard of the Provider. Otherwise the Product shows `ResolvedRefs=False` with the reason `APINotInProvider`.
+- It uses an authentication method that the Portal supports. See [Authentication Methods](/portal/api-products/authentication). Otherwise the Product shows `ResolvedRefs=False` with the reason `APIAuthNotAllowed`.
+- It does not use client mTLS authentication, if you name it in `apiRefs`. See [APIs and Proxies not Managed by Operator](#apis-and-proxies-not-managed-by-operator).
+- It appears only once in the spec. If there are any duplicates, the Product shows `ResolvedRefs=False` with the reason `DuplicateAPI`.
+
+#### APIs and Proxies not Managed by Operator
+
+Some APIs and MCP Proxies published on the Developer Portal may not be managed by Tyk Operator.
+
+Currently Tyk Operator cannot manage APIs or proxies that use mutual TLS to authenticate the API client. The Portal's [mTLS certificate mode](/portal/api-products/authentication#certificate-modes-for-mtls) is not configurable from Tyk Operator and defaults to self-service. When access is granted to such an API, the API Consumer's [client certificate is added to the API definition](/api-management/implement-tls#using-a-static-client-certificate-allow-list). Tyk Operator would remove that certificate when it next reconciles the API definition, so the API client would lose access.
+
+To include an API or MCP proxy that Tyk Operator does not manage, list its `api_id` in `apiIDs` with no entry in `apiRefs`.
+
+<Note>
+  Tyk Operator does not watch `apiIDs` entries so be careful to ensure that this list is maintained if the API's ID is changed in the Dashboard.
+</Note>
+
+#### Delete an API that a Product Uses
+
+If you delete an API in the Dashboard while a Product uses it, the Portal can delete the Product. The Policy of the Product stays, and the Product shows `Ready=False` with the reason `PortalError`.
+
+To avoid this, remove the API from the Product before you delete it in the Dashboard. If you already deleted the API, delete the Policy that `status.policyID` names in the Dashboard. The next reconcile creates the Product again.
+
+### Images
+
+The `logo` and `preview` fields take an image from one of these sources:
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `configMapRef` | One of `configMapRef` or `inline` | An image in a ConfigMap in the same namespace. It has the fields `name`, the name of the ConfigMap, and `key`, the key in its `binaryData`. The key is the file name, so it must end with the extension of the image. |
+| `inline` | One of `configMapRef` or `inline` | An image in the resource. It has the fields `fileName` and `data`. The `data` is the image, base64 encoded, with at most 256 KiB of base64 text. |
+
+`kubectl apply` copies the resource into an annotation, and Kubernetes limits the size of annotations. A large inline image can exceed that limit. Use `kubectl apply --server-side` or a ConfigMap for such an image.
+
+The file extension sets the format. Use `.jpg`, `.jpeg`, `.png`, `.gif`, `.bmp`, `.tif` or `.tiff`. The Portal does not accept SVG.
+
+### Blog Tags
+
+The `tags` field sets the Blog tags of a Product. The Portal shows blog posts with a matching tag as related content on the Product. See [Blog Tags](/portal/api-products#blog-tags). These tags are not the [Policy tags](#policy-tags) of a Provider.
+
+A tag can contain lowercase letters, digits and the characters `-_/.`. If a tag does not exist, Tyk Operator creates it in the Portal. Tyk Operator never deletes a tag.
+
+### Dynamic Client Registration
+
+A Product that uses JWT authentication needs [Dynamic Client Registration](/portal/operator/dynamic-client-registration) (DCR) so that API Consumers can obtain access tokens from the Identity Provider.
+
+Set `dcrEnabled` to `true`, and refer to the Client Profiles in `dcrClientTypeRefs`. At least one Client Profile is required if DCR is enabled.
+
+Each entry in `dcrClientTypeRefs` takes these fields:
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `oauthProviderName` | Yes | The name of a `TykPortalOAuthProvider` in the same namespace, on the same `OperatorContext` as the Product. Use the same OAuth 2.0 Provider in all entries. |
+| `key` | Yes | The `key` of a Client Profile in the OAuth 2.0 Provider's `clientTypes` list. |
+
+The Product form in the Admin Portal shows one Identity Provider for each Product, so all entries name the same OAuth 2.0 Provider. To set up DCR for a Product, see [Dynamic Client Registration](/portal/operator/dynamic-client-registration#products).
+
+## Plans
+
+A [Plan](/portal/api-plans) sets the terms on which API Consumers get access to a Product. It sets the rate limit and quota on their API traffic, how long their keys last, and how often they can request access. API Consumers request access to a Product through a Plan.
+
+`TykPortalPlan` declares a Plan.
+
+For each Plan, the Portal creates and [owns a Policy](/portal/operator/overview#the-portal-owns-its-policies) in Tyk Dashboard.
+
+```yaml expandable
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalPlan
+metadata:
+  name: bronze
+spec:
+  contextRef:
+    name: pro-with-portal
+  providerRef:
+    name: main
+  displayName: Bronze
+  description: Starter tier
+  autoApproveAccessRequests: false
+  rateLimit:
+    rate: 100
+    per: 60
+  quota:
+    max: 10000
+    renewalRate: 3600
+  keyExpiresIn: 0
+  accessRequestQuota:
+    unlimited: true
+  productRefs:
+    - name: payments
+```
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `providerRef` | Yes | The `TykPortalProvider` that the Plan belongs to. Immutable. See [Plan Provider](#plan-provider). |
+| `displayName` | No | The name that API Consumers see. |
+| `description` | No | The description that API Consumers see with the Plan. |
+| `autoApproveAccessRequests` | No | Approves access requests without a review. |
+| `rateLimit` | Yes | The rate limit on API traffic. See [Rate Limit](#rate-limit). |
+| `quota` | Yes | The usage quota on API traffic. See [Quota](#quota). |
+| `keyExpiresIn` | No | The lifetime of keys, in seconds. See [Key Lifetime](#key-lifetime). |
+| `accessRequestQuota` | No | How often one API Consumer can request access to the Plan. See [Access Request Quota](#access-request-quota). The default is unlimited. |
+| `productRefs` | No | The Products that the Plan can be used with, in the same namespace. |
+| `jwtScope` | No | The scope that a JWT must have to use the Plan. See [Plans](/portal/operator/dynamic-client-registration#plans). |
+| `metaData` | No | A list of entries with a `key` and a `value`. See [Metadata](#metadata). |
+
+### Plan Provider
+
+A Plan belongs to one Provider. Link the Plan to the Provider with `providerRef`, which must contain the name of a `TykPortalProvider` in the same namespace. A Plan has no `providerID` field, so a Plan always needs a `TykPortalProvider` resource. The field is immutable.
+
+When you delete the Provider, Tyk Operator holds the deletion until you have deleted all linked Plans. See [Order of Deletion](/portal/operator/delete-and-move-resources#order-of-deletion).
+
+### Key Lifetime
+
+`keyExpiresIn` sets how long a key lasts, in seconds from the moment the Portal issues it. The value `0` means that keys do not expire.
+
+The Plan does not set what happens to the Session of an expired key. The legacy controls decide this: the custom key lifetime of the API, or the Gateway's global session lifetime. See [Session Lifecycle](/api-management/access-control/sessions-and-keys/session-lifecycle#legacy-controls).
+
+### Metadata
+
+The Portal sets the `metaData` entries on the Policy of the Plan, and copies them into key Sessions.
+
+If you remove all entries, the Policy keeps the old ones and Tyk Operator emits the event `MetaDataNotCleared`. Remove the entries from the Policy in the Dashboard.
+
+### Limits and Quotas
+
+A Plan can set three limits: a [rate limit](/api-management/rate-limit), a [quota](/api-management/request-quotas) and an access request quota. The rate limit and the quota limit API traffic. The access request quota limits how often one API Consumer can generate an [access request](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/api-access/approve-requests) using the Plan.
+
+For each limit, you set a number of requests and the time period, or you can leave it unlimited. A value that breaks the rules in the tables is refused.
+
+#### Rate Limit
+
+The rate limit is set in `rateLimit`. It allows a number of requests in each period.
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `unlimited` | No | Set to `true` for no rate limit. Then do not set `rate` or `per`. |
+| `rate` | Unless `unlimited` is `true` | The number of requests that the Plan allows in each period. Greater than 0. |
+| `per` | Unless `unlimited` is `true` | The length of the period, in seconds. Greater than 0. |
+
+#### Quota
+
+The quota is set in `quota`. It allows a number of requests before the quota renews.
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `unlimited` | No | Set to `true` for no quota. Then do not set `max` or `renewalRate`. |
+| `max` | Unless `unlimited` is `true` | The number of requests that the Plan allows before the quota renews. Greater than 0. |
+| `renewalRate` | No | How often the quota renews, in seconds. If you omit it, the quota never renews, and the Gateway blocks the requests of a key when it reaches `max`. |
+
+#### Access Request Quota
+
+The access request quota is set in `accessRequestQuota`. It allows one API Consumer a number of access requests in each period. The default is unlimited.
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `unlimited` | No | Set to `true` for no limit. Then do not set `max` or `renewalRate`. |
+| `max` | Unless `unlimited` is `true` | The number of access requests that one API Consumer can make in each period. Greater than 0. |
+| `renewalRate` | Unless `unlimited` is `true` | The length of the period, in seconds. Greater than 0. |
+
+## Catalogues
+
+A [Catalogue](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/managing-access/manage-catalogues) publishes Products and Plans to API Consumers. It can hold Products and Plans from several Providers. The Portal offers every Plan of a Catalogue on every Product in it. An access request that pairs a Product with a Plan of another Provider stays pending. Keep the Plans of a Catalogue on the same Provider as its Products.
+
+Every Catalogue has an [audience](#audience):
+
+- For a Public Catalogue this is every visitor to the Portal.
+- For a Private Catalogue this is either all or a subset of the logged-in API Consumers.
+
+`TykPortalCatalogue` declares a Catalogue.
+
+```yaml expandable
+apiVersion: tyk.tyk.io/v1alpha1
+kind: TykPortalCatalogue
+metadata:
+  name: partners-only
+spec:
+  contextRef:
+    name: pro-with-portal
+  displayName: Partners Only
+  slug: partners-only
+  visibility: Private
+  productRefs:
+    - name: payments
+  planRefs:
+    - name: bronze
+  audience:
+    organisationRefs:
+      - name: acme
+    teamRefs:
+      - name: blue
+```
+
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `displayName` | Yes | The name that API Consumers see. Change this field to rename the Catalogue. A new `metadata.name` creates a second Catalogue. |
+| `slug` | Yes | The part of the public URL for the Catalogue. See [Slugs](#slugs). |
+| `visibility` | Yes | `Public` or `Private`. There is no default, so a decision to publish to everyone is always in the manifest. |
+| `productRefs` | No | `TykPortalProduct` resources in the same namespace. At most 100. |
+| `planRefs` | No | `TykPortalPlan` resources in the same namespace. At most 100. |
+| `audience` | No | The API Consumers who see a Private Catalogue. Not allowed on a Public Catalogue. See [Audience](#audience). |
+| `audience.organisationRefs` | No | `TykPortalOrganisation` resources in the same namespace whose members see a Private Catalogue. At most 100. |
+| `audience.teamRefs` | No | `TykPortalTeam` resources in the same namespace whose members see a Private Catalogue. At most 100. |
+
+### Slugs
+
+A slug has at most 255 characters. Use lowercase letters, digits and hyphens, starting and ending with a letter or digit.
+
+If you change the slug, links to the old URL stop working. The Portal does not check that slugs are unique. Two Catalogues with the same slug have an undefined URL.
+
+### Audience
+
+The `audience` determines which API Consumers have visibility of a Private Catalogue. An API Consumer sees the Catalogue if they belong to any Portal Organisation or Team in the audience.
+
+Portal Organisation and Team resources, as described in [Manage Organisations and Teams](/portal/operator/organisations-and-teams), are listed in `audience`:
+
+- A Portal Organisation in the `organisationRefs` list covers all of its Teams.
+- A Team in the `teamRefs` list provides more granularity. Other Teams in its Portal Organisation do not inherit visibility.
+
+<Warning>
+  A Private Catalogue with no audience is visible to every logged-in API Consumer. This includes a Catalogue from which you remove the last entry, or the whole `audience`.
+</Warning>
+
+Only Portal Organisations and Teams that are managed via Tyk Operator resources can be included in a Catalogue's audience. This means that the Portal's [Default Organisation](/tyk-stack/tyk-developer-portal/enterprise-developer-portal/managing-access/manage-api-consumer-organisations#default-organisation) cannot be named in the audience of a Private Catalogue.
+
+### References
+
+A Catalogue names Products, Plans, Portal Organisations and Teams. You can apply them together, in any order. Tyk Operator publishes the Catalogue only when everything that it names is in the Portal.
+
+The Portal takes each list as a whole. A Catalogue that Tyk Operator wrote with only some of its references would go live with Products missing.
+
+While a reference is missing, the Catalogue shows `ResolvedRefs=False` with the reason `RefNotFound` or `RefNotReady`, and `latestTransaction.status` is `Pending`. This is waiting, not a failure.
+
+Every reference must use the same `OperatorContext` as the Catalogue. Otherwise the Catalogue shows `ResolvedRefs=False` with the reason `RefNotPermitted`, and Tyk Operator does not retry.
+
+## Changes Made Outside Kubernetes
+
+Tyk Operator makes each Portal object match its Kubernetes resource. Change a Portal object in its resource. Do not change it in the Admin Portal. Do not change the Policy of a Product or Plan in Tyk Dashboard.
+
+Tyk Operator checks every 15 minutes by default. To change the interval, see [Connect Tyk Operator to the Portal](/portal/operator/how-to-connect-operator-to-portal#tyk-operator-portal-settings).
+
+### In the Admin Portal
+
+If you delete an object in the Admin Portal, Tyk Operator creates it again at its next check.
+
+If you change an object, one of two things happens, depending on the field:
+
+- Tyk Operator writes the value from the Kubernetes resource back at its next check.
+- Your change stands until you change the Kubernetes resource.
+
+The table shows which applies to each field.
+
+| Resource | Written back at each check | Stands until you change the Kubernetes resource |
+| :--- | :--- | :--- |
+| Provider | `dashboardURL`, `orgID`, `gateway`, `insecureSkipVerify`, `policiesTags` | `dashboardKeySecretRef` |
+| Product | `displayName`, `description`, `content`, `dcrEnabled`, `dcrClientTypeRefs`, `apiRefs`, `apiIDs`, `tags` | `logo`, `preview` (replaced images only, see below) |
+| Plan | `rateLimit`, `quota`, `keyExpiresIn`, `metaData` | `displayName`, `description`, `jwtScope`, `autoApproveAccessRequests`, `accessRequestQuota`, `productRefs` |
+| Catalogue | None | `displayName`, `slug`, `visibility`, `productRefs`, `planRefs`, `audience` |
+
+For the `logo` and `preview` of a Product, Tyk Operator behaves as follows:
+
+- If you delete an image in the Admin Portal, Tyk Operator uploads it again.
+- If you replace an image in the Admin Portal, your image stands until the spec image changes. Tyk Operator does not compare image bytes.
+- If you add an image in the Admin Portal and the spec has none, Tyk Operator removes it.
+
+### In Tyk Dashboard
+
+The Portal [owns the Policy](/portal/operator/overview#the-portal-owns-its-policies) of each Plan. If you change that Policy in the Dashboard, Tyk Operator behaves as follows:
+
+- If you change a setting of the Policy, the Portal copies the change at its next synchronization. Tyk Operator then writes the spec values back and emits the event `PolicyDriftRepaired`. If the same field changes again within 10 minutes, the next repair waits.
+- If you remove the Provider's Policy tags from the Policy, the Portal deletes the Plan and keeps the Policy. Tyk Operator then creates the Plan again. The Dashboard refuses a second Policy with the same name. The Plan shows `Synced=False` until you delete the old Policy in the Dashboard.

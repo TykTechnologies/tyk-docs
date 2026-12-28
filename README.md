@@ -14,6 +14,33 @@ This repository is the source of the official [Tyk documentation](https://tyk.io
 
 ### For AI Assistants and Agents
 
+Install the [Tyk agent skills](https://github.com/TykTechnologies/tyk-skills) in your AI assistant. The skills give it Tyk's current facts.
+
+Claude Code:
+
+```bash
+claude plugin marketplace add TykTechnologies/tyk-skills
+claude plugin install tyk-skills@tyk-skills
+```
+
+Codex:
+
+```bash
+codex plugin marketplace add TykTechnologies/tyk-skills
+codex plugin add tyk-skills@tyk-skills
+```
+
+Other AI assistants (Node.js 22.20 or later):
+
+```bash
+npx skills add TykTechnologies/tyk-skills
+```
+
+For the full guide, see [Use Tyk with AI Assistants](https://tyk.io/docs/developer-support/ai-assistants).
+
+Other ways for an AI assistant to read the docs:
+
+- The docs serve the `tyk-skills` and `tyk-facts` skills at [`/.well-known/skills/index.json`](https://tyk.io/docs/.well-known/skills/index.json). Install them with `npx skills add https://tyk.io/docs`.
 - [llms.txt](https://tyk.io/docs/llms.txt) lists the docs pages. [`llms-full.txt`](https://tyk.io/docs/llms-full.txt) contains the full text.
 - Every page is also available as Markdown. Add `.md` to the page URL.
 - The docs MCP server is at `https://tyk.io/docs/mcp`. Use it to search the docs from an MCP client.

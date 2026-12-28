@@ -1,58 +1,142 @@
 ---
-title: "Websockets"
-description: "Learn how to configure and use WebSockets with Tyk"
+title: "WebSockets"
+description: "Enable WebSocket proxying in Tyk Gateway, create a WebSocket API with the Tyk Dashboard or the Tyk Dashboard API, and test the connection with Postman."
 keywords: "websockets, Other Protocol"
 sidebarTitle: "WebSockets"
 ---
 
-As from Tyk gateway v2.2, Tyk supports transparent WebSocket connection upgrades. To enable this feature, set the `enable_websockets` value to `true` in your `tyk.conf` file.
+Tyk Gateway can proxy WebSocket connections to an upstream service. Tyk supports this from Tyk Gateway v2.2.
 
-WebSocket proxying is transparent, Tyk will not modify the frames that are sent between client and host, and rate limits are on a per-connection, not per-frame basis.
+## How Tyk Proxies WebSockets
 
-The WebSocket upgrade is the last middleware to fire in a Tyk request cycle, and so can make use of HA capabilities such as circuit breakers and enforced timeouts.
+- **Connection upgrade:** When a client sends a WebSocket upgrade request, Tyk upgrades the connection to the upstream service.
+- **Upstream URL:** You can use `ws://` or `wss://` in the upstream URL. Tyk treats them as `http://` and `https://`.
+- **Transparent proxy:** Tyk does not change the frames that the client and the upstream service send.
+- **Rate limits:** Tyk applies rate limits to each connection. Frames do not count toward the rate limit.
+- **Middleware order:** Tyk upgrades the connection after the middleware chain runs. Circuit breakers and enforced timeouts apply to the upgrade request.
+- **TLS:** Tyk decrypts the inbound traffic and encrypts the outbound traffic again. If the upstream service uses the default TLS port, put the port in the upstream URL, for example `https://target:443/`.
 
-Tyk needs to decrypt the inbound and re-encrypt the outbound for the copy operations to work, Tyk does not just pass through the WebSocket. When the target is on default SSL port you must explicitly specify the target url for the API:
+## Enable WebSockets
 
-```{.copyWrapper}
-https://target:443/
+WebSocket support is a Tyk Gateway setting. It applies to all APIs. The API definition has no setting for WebSockets.
+
+Set [http_server_options.enable_websockets](/tyk-oss-gateway/configuration#http_server_options-enable_websockets) to `true` in `tyk.conf`:
+
+```json
+{
+  "http_server_options": {
+    "enable_websockets": true
+  }
+}
 ```
 
-## WebSocket Example
+You can also set the `TYK_GW_HTTPSERVEROPTIONS_ENABLEWEBSOCKETS` environment variable to `true`.
 
-We are going to set up Tyk with a WebSocket proxy. Set up Tyk using our Docker [guide](/tyk-self-managed/install/docker).
+## Create a WebSocket API
 
-We will be using the [Postman WebSocket Echo Service](https://blog.postman.com/introducing-postman-websocket-echo-service/) to test the connection.
+Create the API in the same way as any other API. Set the upstream URL to the WebSocket service.
 
-**Steps for Configuration**
+The examples on this page create a keyless API that proxies to the [Postman WebSocket Echo Service](https://blog.postman.com/introducing-postman-websocket-echo-service/) at `wss://ws.postman-echo.com/raw`. To set up Tyk, see the [Docker installation guide](/tyk-self-managed/install/docker).
 
-1. **Setup the API in Tyk**
+### Tyk Dashboard
 
-    Create a new API in Tyk. For this demo we are going to select Open (Keyless) as the **Authentication mode**.
+1. Make a new API.
+2. Set the **Authentication mode** to **Open (Keyless)**.
+3. Set the **Target URL** to `wss://ws.postman-echo.com/raw`.
+4. Save the API.
 
-    Set the **Target URL** to `wss://ws.postman-echo.com/raw`
+### Tyk Dashboard API
 
-2. **Test the Connection**
+Replace `${DASH_URL}` with the URL of your Tyk Dashboard. Replace `${DASH_KEY}` with your [Tyk Dashboard API](/api-management/dashboard-configuration#exploring-the-dashboard-api) access credentials.
 
-    1. From Postman, select **File > New > WebSocket Request** (or from **Workspace > New > WebSocket Request** if using the web based version).
+<Tabs>
+
+<Tab title="Tyk OAS">
+
+Send the Tyk OAS API definition to `POST /api/apis/oas`:
+
+```bash expandable highlight={25}
+curl -X POST "${DASH_URL}/api/apis/oas" \
+  -H "Authorization: ${DASH_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "openapi": "3.0.3",
+    "info": {
+      "title": "WebSocket API OAS",
+      "version": "1.0.0"
+    },
+    "paths": {},
+    "x-tyk-api-gateway": {
+      "info": {
+        "name": "WebSocket API OAS",
+        "state": {
+          "active": true
+        }
+      },
+      "server": {
+        "listenPath": {
+          "value": "/ws-oas/",
+          "strip": true
+        }
+      },
+      "upstream": {
+        "url": "wss://ws.postman-echo.com/raw"
+      }
+    }
+  }'
+```
+
+</Tab>
+
+<Tab title="Tyk Classic">
+
+Send the Tyk Classic API definition to `POST /api/apis`. Put the definition in an `api_definition` object:
+
+```bash expandable highlight={11}
+curl -X POST "${DASH_URL}/api/apis" \
+  -H "Authorization: ${DASH_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "api_definition": {
+      "name": "WebSocket API Classic",
+      "use_keyless": true,
+      "active": true,
+      "proxy": {
+        "listen_path": "/ws-classic/",
+        "target_url": "wss://ws.postman-echo.com/raw",
+        "strip_listen_path": true
+      },
+      "version_data": {
+        "not_versioned": true,
+        "versions": {
+          "Default": {
+            "name": "Default"
+          }
+        }
+      }
+    }
+  }'
+```
+
+</Tab>
+
+</Tabs>
+
+## Test the Connection
+
+1. In Postman, select **File > New > WebSocket Request**. In the web version, select **Workspace > New > WebSocket Request**.
 
     <img src="/img/dashboard/system-management/postman-websocket-request.png" alt="Postman WebSocket Request" />
 
-    2. Enter your Tyk API URL in the **Enter server URL** field (minus the protocol).
-    3. Enter some text in the **New Message** field and click **Send**.
-    4. You will see a successful connection.
+2. Enter the URL of your Tyk API in the **Enter server URL** field. Do not include the protocol. Include the listen path, for example `/ws-oas/`.
+3. Enter a message in the **New Message** field and click **Send**.
 
-    <img src="/img/dashboard/system-management/postman-websocket-test.png" alt="Postman WebSocket Connection Result" />
+Postman shows the connection and the echoed message:
 
+<img src="/img/dashboard/system-management/postman-websocket-test.png" alt="Postman WebSocket Connection Result" />
 
-
-    <Note>
-    If your API uses an Authentication mode other than Open (Keyless), add the details in the Header tab.
-    </Note>
-
-
-An example Header configuration for using an Authentication Token with an API:
+If the API uses an authentication mode other than Open (Keyless), add the credentials in the **Headers** tab. This example sends an authentication token:
 
 <img src="/img/dashboard/system-management/websocket-auth-token.png" alt="Postman WebSocket Connection Result with Authorization token" />
 
-See the [Access an API](/api-management/gateway-config-managing-classic#access-an-api) tutorial for details on adding an Authentication Token to your APIs.
-
+To get an authentication token for an API, see [Access an API](/api-management/gateway-config-managing-classic#access-an-api).
