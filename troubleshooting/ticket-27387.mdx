@@ -1,0 +1,64 @@
+---
+title: "Interpreting container image vulnerability scan findings for Tyk Gateway and Tyk Pump"
+description: "Customers running Tyk Gateway LTS (e.g. 5.8.x) and Tyk Pump receive HIGH-severity CVE findings from container image scanners against OpenSSL/libssl3t64 inherited from the Debian base image, and against third-party Go dependencies in Pump. The technical resolution is that the Gateway does not use OpenSSL (TLS is handled by Go's standard crypto/tls), so the vulnerable OpenSSL code path is never exercised in standard images; a caveat applies to custom images that add Python. Because the findings are not Critical, no rebuild is issued for LTS-1 (Maintenance Support) releases. Pump CVEs in go-jose and OpenTelemetry-Go are remediated by upgrading to Pump 1.19.0."
+---
+
+## Overview
+
+Vulnerability scanners such as Prisma Cloud, Trivy, Grype or Docker Scout frequently report High-severity CVEs against packages that are present in Tyk container images but are not used by Tyk at runtime. A common example is the OpenSSL package (`libssl3` / `libssl3t64`) that ships as part of the Debian base image for `tykio/tyk-gateway` and `tykio/tyk-pump`.
+
+This article explains why these findings appear, how to determine whether your deployment is actually affected, and what Tyk's release policy means for when a patched image will be published.
+
+## Why base-image findings appear
+
+Tyk Gateway, Tyk Dashboard and Tyk Pump are Go binaries distributed inside a Debian-based container base image.
+
+- The base image includes standard Debian libraries, including OpenSSL (`libssl`).
+- Scanners inspect the package inventory of the image, so any CVE affecting a package that is present is reported regardless of whether the process ever calls into that library.
+- The presence of a package in the image is therefore not, on its own, an indication that Tyk is affected.
+
+## Does Tyk Gateway use OpenSSL?
+
+No. Tyk Gateway's TLS handling (inbound listeners, upstream TLS, mTLS and certificate management) uses Go's standard `crypto/tls` implementation, configured through the `http_server_options` settings such as `min_version`, `max_version` and `ssl_ciphers`. It does not link against or call the OpenSSL library provided by the base image.
+
+As a result, a CVE that requires the vulnerable OpenSSL code path to be reached is not exploitable against a standard Gateway container, even though the package is listed by the scanner.
+
+### Exception: custom images with Python plugins
+
+If you build a custom Gateway image that adds a Python interpreter (for example to run Python plugins), Python's `ssl` module may use the OpenSSL library present in the image. In that case the OpenSSL findings may be relevant to your custom image and should be assessed on that basis. The standard Tyk Gateway image does not include Python.
+
+## Tyk Pump and third-party Go dependencies
+
+Tyk Pump CVEs are more often reported against third-party Go modules compiled into the Pump binary (for example `go-jose` or `OpenTelemetry-Go`) rather than against base-image OS packages.
+
+- These are genuine upstream dependency issues, not scanner false positives.
+- They are remediated by upgrading the affected module and shipping a new Tyk Pump release; you resolve them by upgrading to a Pump release that contains the fixed dependencies.
+- Only the most recent Tyk Pump release is supported, so upgrading to the latest release is the recommended remediation path.
+
+## When will a patched image be published?
+
+Release timing for security findings depends on the support status of your Gateway version:
+
+- **Full Support (first 12 months of an LTS line):** patch releases follow the published LTS patch cadence and include security updates of any severity.
+- **Maintenance Support (second 12 months of an LTS line):** there is no planned patching. Only bugs and security issues classified as **Critical** are fixed, on a reactive basis. Findings rated High or lower do not trigger a rebuild of a Maintenance Support branch.
+- **Unsupported versions:** no fixes are published; upgrade to a supported LTS line.
+
+If a finding is not rated Critical, the recommended action on a Maintenance Support branch is to document the assessment (package present but not used) for your security records, or to upgrade to the current LTS line where Full Support applies.
+
+See the LTS policy and the version lifecycle timeline for the support status of your specific release.
+
+## Providing evidence for your security team
+
+When a scanner finding is a base-image package that Tyk does not use, you can record a not-affected assessment with the following rationale:
+
+1. Identify the package the scanner flagged and confirm the finding relates to the OS base image rather than a Tyk binary dependency.
+2. Confirm the relevant code path is not used by Tyk (for example, Tyk Gateway uses Go `crypto/tls`, not OpenSSL).
+3. Note any deviation in your deployment, such as a custom image with Python plugins or additional OS packages.
+
+For FIPS / Docker Hardened Images, Tyk publishes VEX statements that scanners can consume to suppress non-exploitable findings automatically; those are available through your account manager.
+
+## Applies To
+
+- Tyk Gateway (all LTS lines, standard Debian-based images)
+- Tyk Pump (all supported releases)
+- Versions in Full Support and Maintenance Support; see the LTS support policy for lifecycle dates
