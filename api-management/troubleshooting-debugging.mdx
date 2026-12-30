@@ -1626,3 +1626,62 @@ In the case of the API error-ing out, you can also isolate it by:
 
 You will eventually hit the point of error by further isolating parts of your API.
 
+
+
+## Diagnosing 499 Client Closed Request responses caused by a timeout in front of the Gateway
+
+## Diagnosing 499 responses caused by a timeout in front of the Gateway
+
+### Overview
+
+HTTP `499 Client closed request` is recorded by Tyk Gateway when the connection into the Gateway is closed while the Gateway is still waiting for the upstream to respond. The Gateway did not time out in this case: a Gateway-side timeout returns `504 Gateway Timeout` with the body `Upstream service reached hard timeout.`. A 499 therefore points at the layer in front of the Gateway, typically a reverse proxy, load balancer or ingress controller, or at the calling client itself.
+
+A common cause is a front proxy that applies its own default timeout because the directive was never set. For nginx, `proxy_read_timeout` defaults to 60 seconds when it is not configured, which is shorter than the Gateway defaults below, so the proxy closes the connection before the Gateway has to enforce any limit of its own.
+
+### Timeout ordering for a typical request chain
+
+For a chain of client, reverse proxy or load balancer, Tyk Gateway and upstream service, the timeouts must be ordered so that each layer waits longer than the layer behind it.
+
+| Layer | Setting | Default |
+|---|---|---|
+| Reverse proxy / load balancer in front of the Gateway | `proxy_read_timeout` (nginx) | 60 seconds |
+| Tyk Gateway, client-facing | `http_server_options.write_timeout` | 120 seconds (also applied when set to 0 or unset) |
+| Tyk Gateway, client-facing | `http_server_options.read_timeout` | 120 seconds (also applied when set to 0 or unset) |
+| Tyk Gateway, upstream-facing | `proxy_default_timeout` | 30 seconds since Gateway 5.0.7 |
+
+Set the front proxy timeout higher than `http_server_options.write_timeout`, and keep `http_server_options.write_timeout` at least one second higher than `proxy_default_timeout`. If `write_timeout` is lower than `proxy_default_timeout`, the Gateway closes the client connection before it can return the upstream response.
+
+### Confirm that the Gateway is not the limiting layer
+
+1. Check `proxy_default_timeout` in `tyk.conf` or the `TYK_GW_PROXYDEFAULTTIMEOUT` environment variable, and `http_server_options.read_timeout` and `write_timeout` (or `TYK_GW_HTTPSERVEROPTIONS_READTIMEOUT` and `TYK_GW_HTTPSERVEROPTIONS_WRITETIMEOUT`).
+2. Locate the Gateway log line for a failing request. If the Gateway reports that it was still waiting for the upstream at the moment the connection closed, the Gateway is not the layer enforcing the limit.
+3. Check the access log `response_flag` or error classification for the request: a `CDC` / client disconnected flag confirms a 499, whereas `URT` / response timeout confirms a 504 caused by an upstream or Gateway timeout.
+
+### Identify the closing layer from the Gateway log
+
+| Gateway log message | Returned status | Meaning |
+|---|---|---|
+| `http: proxy error: context canceled` | 499 | The connection in front of the Gateway (reverse proxy, load balancer or caller) was closed |
+| `context deadline exceeded` or `timeout awaiting response headers` | 504 | A Gateway-side timeout was reached |
+| `EOF` or `connection reset by peer` | 500 | The upstream closed the connection |
+| `no such host` | 500 | The upstream host could not be resolved |
+
+### Identify the closing layer from the reverse proxy log
+
+- An access log entry with status 504, accompanied by an error log entry such as `upstream timed out (110: Connection timed out) while reading response header from upstream`, means the reverse proxy's own timeout was reached.
+- An access log entry with status 499 means the calling client closed the connection before the proxy responded.
+
+### Check the effective reverse proxy timeouts
+
+Review `proxy_read_timeout` first, then `proxy_send_timeout`, `proxy_connect_timeout`, `send_timeout` and `client_body_timeout`. These directives can be set at the `http`, `server` or `location` level and are inherited, so a configuration in which only some server blocks define them will leave the remaining blocks on the 60 second default. Partial configuration is a frequent cause of failures that appear only for some hostnames.
+
+Use `nginx -T` to print the complete effective configuration and inspect the resolved values for each server block rather than the individual include files.
+
+### Watch for a second proxy and for a slow upstream
+
+- The upstream service may itself sit behind a reverse proxy with the same 60 second default. After the front proxy timeout is raised, that inner proxy can become the next limit and would surface as a 504 passed through by the Gateway. Check both.
+- Raising timeouts removes the 499 and keeps the request alive, but it does not address upstream latency. If successful responses are already close to the previous timeout, investigate the upstream service performance separately.
+
+### Verification
+
+After the timeout directives have been set on every relevant server block, replay a request whose upstream response takes longer than the previously failing threshold. The response should return 200 and the 499 entries should no longer appear in the Gateway analytics or access logs.
